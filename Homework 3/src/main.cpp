@@ -17,9 +17,14 @@ const int debugInterval = 500;
 int currentLevel = 0; 
 int previousLevel = 0;
 
-unsigned long buzzerStartTime = 0;
-bool isBuzzerPlaying = false;
-const int buzzerDuration = 300;
+// Date pentru melodia non-blocantă (Arpegiu de notificare: Do-Mi-Sol-Do)
+const int melody[] = {523, 659, 784, 1047}; 
+const int noteDurations[] = {150, 150, 150, 400}; // Durata fiecărei note în milisecunde
+const int totalNotes = 4;
+
+int currentNote = 0;
+unsigned long previousNoteMillis = 0;
+bool isMelodyPlaying = false;
 
 void setup() {
   Serial.begin(115200);
@@ -83,15 +88,24 @@ void loop() {
 
   // Sound Notifications
   if (currentLevel == 3 && previousLevel != 3) {
-    tone(buzzerPin, 1000);
-    isBuzzerPlaying = true;
-    buzzerStartTime = currentMillis;
+    isMelodyPlaying = true;
+    currentNote = 0;
+    tone(buzzerPin, melody[currentNote]);
+    previousNoteMillis = currentMillis;
   }
   previousLevel = currentLevel;
 
-  if (isBuzzerPlaying && (currentMillis - buzzerStartTime >= buzzerDuration)) {
-    noTone(buzzerPin);
-    isBuzzerPlaying = false;
+  if (isMelodyPlaying) {
+    if (currentMillis - previousNoteMillis >= noteDurations[currentNote]) {
+      currentNote++;
+      if (currentNote < totalNotes) {
+        tone(buzzerPin, melody[currentNote]);
+        previousNoteMillis = currentMillis;
+      } else {
+        noTone(buzzerPin);
+        isMelodyPlaying = false;
+      }
+    }
   }
 
   // Serial Debugging
