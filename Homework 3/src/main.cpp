@@ -17,9 +17,8 @@ const int debugInterval = 500;
 int currentLevel = 0; 
 int previousLevel = 0;
 
-// Date pentru melodia non-blocantă (Arpegiu de notificare: Do-Mi-Sol-Do)
 const int melody[] = {523, 659, 784, 1047}; 
-const int noteDurations[] = {150, 150, 150, 400}; // Durata fiecărei note în milisecunde
+const int noteDurations[] = {150, 150, 150, 400};
 const int totalNotes = 4;
 
 int currentNote = 0;
