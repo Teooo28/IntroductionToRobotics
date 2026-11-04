@@ -8,7 +8,8 @@ enum LampMode {
     MODE_OFF = 0,
     MODE_DIM = 1,
     MODE_FULL = 2,
-    MODE_BLINK = 3
+    MODE_BLINK = 3,
+    MODE_BREATHE = 4
 };
 
 LampMode currentMode = MODE_OFF;
@@ -38,18 +39,29 @@ unsigned long previousBlinkTime = 0;
 const unsigned long blinkInterval = 500;
 int blinkState = LOW;
 
+volatile int rawInterruptCount = 0;
+int confirmedPressCount = 0;
+
 void IRAM_ATTR handleButtonInterrupt() {
     buttonEventDetected = true;
+    rawInterruptCount++;
 }
 
 void onConfirmedPress(unsigned long now) {
     buttonPressTime = now;
     longPressHandled = false;
+
+    confirmedPressCount++;
+
+    Serial.print("Statistics -> Raw Interrupts: ");
+    Serial.print(rawInterruptCount);
+    Serial.print(" | Confirmed Presses: ");
+    Serial.println(confirmedPressCount);
 }
 
 void onConfirmedRelease(unsigned long now) {
     if (!longPressHandled) {
-        currentMode = (LampMode)((currentMode + 1) % 4);
+        currentMode = (LampMode)((currentMode + 1) % 5);
         Serial.print("Short Press -> Mode: ");
         Serial.println(currentMode);
     }
@@ -138,5 +150,20 @@ void loop() {
                 analogWrite(lampPin, blinkState ? 255 : 0);
             }
             break;
+        case MODE_BREATHE:
+        {
+            const unsigned long breathePeriod = 2000;
+            unsigned long timeInCycle = currentMillis % breathePeriod;
+            int brightness = 0;
+
+            if (timeInCycle < breathePeriod / 2) {
+                brightness = map(timeInCycle, 0, breathePeriod / 2, 0, 255);
+            } else {
+                brightness = map(timeInCycle, breathePeriod / 2, breathePeriod, 255, 0);
+            }
+
+            analogWrite(lampPin, brightness);
+            break;
+        }
     }
 }
