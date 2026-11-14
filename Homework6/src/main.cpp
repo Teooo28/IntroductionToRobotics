@@ -4,6 +4,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 
 static const char *TAG = "ELEVATOR";
 
@@ -34,6 +35,23 @@ constexpr uint8_t FLOOR_MASKS[4] = {
     0b000110, // 1
     0b111011, // 2
     0b101111  // 3
+};
+
+QueueHandle_t elevatorQueue;
+
+struct FloorButton {
+    gpio_num_t pin;
+    int floor;
+    bool lastState;
+    TickType_t lastDebounceTime;
+};
+
+const TickType_t DEBOUNCE_DELAY_MS = 50;
+
+FloorButton buttons[3] = {
+    {BTN_FLOOR_1, 1, true, 0},
+    {BTN_FLOOR_2, 2, true, 0},
+    {BTN_FLOOR_3, 3, true, 0}
 };
 
 // HARDWARE INITIALIZATION FUNCTIONS
@@ -94,21 +112,39 @@ void configureDisplay() {
     ESP_ERROR_CHECK(gpio_set_level(SEG_G, 0));
 }
 
-// TEST POLLING TASK
-void testPollingTask(void *param) {
-    ESP_LOGI(TAG, "Test Polling Task started. Press Button 1...");
+
+// INPUT HANDLER TASK
+void inputHandlerTask(void *param) {
+    ESP_LOGI(TAG, "Input Handler Task started on Core %d.", xPortGetCoreID());
 
     while(true) {
-        int btn1_state = gpio_get_level(BTN_FLOOR_1);
-        if(btn1_state == 0) {
-            ESP_LOGI(TAG, "Button 1 Pressed!");
-            ESP_ERROR_CHECK(gpio_set_level(LED_FLOOR_1, 1));
-        }
-        else {
-            ESP_ERROR_CHECK(gpio_set_level(LED_FLOOR_1, 0));
-        }
+        TickType_t currentTime = xTaskGetTickCount();
 
-        vTaskDelay(pdMS_TO_TICKS(10));
+        for (int i = 0; i < 3; i++) {
+            bool reading = (gpio_get_level(buttons[i].pin) != 0); // Active LOW
+            
+            if (reading == false && buttons[i].lastState == true) { // Button pressed
+                if (currentTime - buttons[i].lastDebounceTime > pdMS_TO_TICKS(DEBOUNCE_DELAY_MS)) {
+                    ESP_LOGI(TAG, "Button pressed! Sending request for Floor %d", buttons[i].floor);
+
+                    if (buttons[i].floor == 1) {
+                        ESP_ERROR_CHECK(gpio_set_level(LED_FLOOR_1, 1));
+                    } else if (buttons[i].floor == 2) {
+                        ESP_ERROR_CHECK(gpio_set_level(LED_FLOOR_2, 1));
+                    } else if (buttons[i].floor == 3) {
+                        ESP_ERROR_CHECK(gpio_set_level(LED_FLOOR_3, 1));
+                    }
+
+                    if (xQueueSend(elevatorQueue, &buttons[i].floor, 0) != pdPASS) {
+                        ESP_LOGW(TAG, "Queue is full! Request for Floor %d ignored.", buttons[i].floor);
+                    }
+
+                    buttons[i].lastDebounceTime = currentTime;
+                }
+            }
+            buttons[i].lastState = reading;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10)); // Polling interval
     }
 }
 
@@ -137,13 +173,21 @@ extern "C" void app_main() {
 
     setFloorDisplay(1); 
 
-    BaseType_t result = xTaskCreate(
-        testPollingTask, 
-        "TestPollingTask", 
+    elevatorQueue = xQueueCreate(10, sizeof(int));
+    if (elevatorQueue == NULL) {
+        ESP_LOGE(TAG, "Failed to create elevator queue!");
+        return;
+    }
+    ESP_LOGI(TAG, "Queue initialized successfully.");
+
+    BaseType_t result = xTaskCreatePinnedToCore(
+        inputHandlerTask, 
+        "InputHandlerTask", 
         2048, 
         nullptr, 
         5, 
-        nullptr
+        nullptr, 
+        0
     );
 
     if(result != pdPASS) {
