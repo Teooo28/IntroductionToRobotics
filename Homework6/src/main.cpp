@@ -28,6 +28,14 @@ constexpr gpio_num_t SEG_D = GPIO_NUM_16;
 constexpr gpio_num_t SEG_E = GPIO_NUM_17;
 constexpr gpio_num_t SEG_G = GPIO_NUM_14;
 
+constexpr gpio_num_t SEG_PINS[6] = {SEG_A, SEG_B, SEG_C, SEG_D, SEG_E, SEG_G};
+constexpr uint8_t FLOOR_MASKS[4] = {
+    0b000000,
+    0b000110, // 1
+    0b111011, // 2
+    0b101111  // 3
+};
+
 // HARDWARE INITIALIZATION FUNCTIONS
 void configureButtons() {
     gpio_config_t config = {};
@@ -86,6 +94,7 @@ void configureDisplay() {
     ESP_ERROR_CHECK(gpio_set_level(SEG_G, 0));
 }
 
+// TEST POLLING TASK
 void testPollingTask(void *param) {
     ESP_LOGI(TAG, "Test Polling Task started. Press Button 1...");
 
@@ -103,6 +112,20 @@ void testPollingTask(void *param) {
     }
 }
 
+// DISPLAY CONTROL FUNCTION
+void setFloorDisplay(int floor) {
+    if(floor < 1 || floor > 3) {
+        ESP_LOGW(TAG, "Invalid floor number: %d", floor);
+        return;
+    }
+
+    uint8_t mask = FLOOR_MASKS[floor];
+    for(int i = 0; i < 6; ++i) {
+        int bitValue = (mask >> i) & 0x01;
+        ESP_ERROR_CHECK(gpio_set_level(SEG_PINS[i], bitValue));
+    }
+}
+
 extern "C" void app_main() {
     ESP_LOGI(TAG, "Starting Elevator Control System...");
 
@@ -111,7 +134,8 @@ extern "C" void app_main() {
     configureDisplay();
 
     ESP_LOGI(TAG, "Hardware initialized successfully.");
-    ESP_LOGI(TAG, "Starting test polling task...");
+
+    setFloorDisplay(1); 
 
     BaseType_t result = xTaskCreate(
         testPollingTask, 
