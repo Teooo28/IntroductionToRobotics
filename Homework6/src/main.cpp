@@ -1,4 +1,5 @@
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "esp_log.h"
 #include "esp_err.h"
 
@@ -28,6 +29,9 @@ constexpr gpio_num_t SEG_C = GPIO_NUM_4;
 constexpr gpio_num_t SEG_D = GPIO_NUM_16;
 constexpr gpio_num_t SEG_E = GPIO_NUM_17;
 constexpr gpio_num_t SEG_G = GPIO_NUM_14;
+
+// Buzzer Pin
+constexpr gpio_num_t BUZZER_PIN = GPIO_NUM_18;
 
 constexpr gpio_num_t SEG_PINS[6] = {SEG_A, SEG_B, SEG_C, SEG_D, SEG_E, SEG_G};
 constexpr uint8_t FLOOR_MASKS[4] = {
@@ -93,6 +97,29 @@ void configureDisplay() {
     ESP_ERROR_CHECK(gpio_set_level(SEG_D, 0));
     ESP_ERROR_CHECK(gpio_set_level(SEG_E, 0));
     ESP_ERROR_CHECK(gpio_set_level(SEG_G, 0));
+}
+
+void configureBuzzer() {
+    // Configure the LEDC timer for the buzzer
+    ledc_timer_config_t timer_config = {};
+    timer_config.speed_mode = LEDC_LOW_SPEED_MODE;
+    timer_config.timer_num = LEDC_TIMER_0;
+    timer_config.duty_resolution = LEDC_TIMER_10_BIT;
+    timer_config.freq_hz = 1000; // 1 kHz
+    timer_config.clk_cfg = LEDC_AUTO_CLK;
+
+    ESP_ERROR_CHECK(ledc_timer_config(&timer_config));
+
+    // Configure the LEDC channel for the buzzer
+    ledc_channel_config_t channel_config = {};
+    channel_config.gpio_num = BUZZER_PIN;
+    channel_config.speed_mode = LEDC_LOW_SPEED_MODE;
+    channel_config.channel = LEDC_CHANNEL_0;
+    channel_config.timer_sel = LEDC_TIMER_0;
+    channel_config.duty = 0; // Start with buzzer off
+    channel_config.hpoint = 0;
+
+    ESP_ERROR_CHECK(ledc_channel_config(&channel_config));
 }
 
 QueueHandle_t elevatorQueue;
@@ -161,6 +188,19 @@ void floorDisplay(int floor) {
     }
 }
 
+// BUZZER CONTROL FUNCTION
+void playTone(uint32_t freq) {
+    // Set the frequency for the buzzer using LEDC
+    ESP_ERROR_CHECK(ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, freq));
+    ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 512)); // 50% duty cycle
+    ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0));
+}
+
+void stopTone() {
+    ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0)); // Turn off buzzer
+    ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0));
+}
+
 enum ElevatorState {
     DOORS_OPEN,
     DOORS_CLOSING,
@@ -207,7 +247,19 @@ void elevatorControllerTask(void *param) {
             case DOORS_CLOSING: 
             {
                 ESP_LOGI(TAG, "Doors are closing...");
-                vTaskDelay(pdMS_TO_TICKS(1500));
+
+                // Play two short beeps to indicate doors are closing
+                playTone(1000); 
+                vTaskDelay(pdMS_TO_TICKS(200));
+                stopTone();
+                vTaskDelay(pdMS_TO_TICKS(200));
+                playTone(1000);
+                vTaskDelay(pdMS_TO_TICKS(200));
+                stopTone();
+
+                // The rest of the door closing process until 1500 ms is up
+                vTaskDelay(pdMS_TO_TICKS(900));
+
                 ESP_LOGI(TAG, "Doors closed. State -> MOVING to Floor %d", targetFloor);
                 state = MOVING;
                 break;
@@ -234,9 +286,19 @@ void elevatorControllerTask(void *param) {
             case DOORS_OPENING: 
             {
                 ESP_LOGI(TAG, "Doors are opening...");
-                vTaskDelay(pdMS_TO_TICKS(1500));
-                ESP_LOGI(TAG, "Doors opened at Floor %d. State -> DOORS_OPEN", currentFloor);
                 clearPendingLed(currentFloor);
+
+                // Ding-dong sound to indicate arrival
+                playTone(2000); // higher note
+                vTaskDelay(pdMS_TO_TICKS(400));
+                playTone(1500); // lower note
+                vTaskDelay(pdMS_TO_TICKS(600));
+                stopTone();
+
+                // rest of the door opening process until 1500 ms is up
+                vTaskDelay(pdMS_TO_TICKS(500));
+
+                ESP_LOGI(TAG, "Doors open. State -> DOORS_OPEN");
                 state = DOORS_OPEN;
                 break;
             }
@@ -254,6 +316,7 @@ extern "C" void app_main() {
     configureButtons();
     configureLEDs();
     configureDisplay();
+    configureBuzzer();
 
     ESP_LOGI(TAG, "Hardware initialized successfully.");
 
