@@ -37,23 +37,6 @@ constexpr uint8_t FLOOR_MASKS[4] = {
     0b101111  // 3
 };
 
-QueueHandle_t elevatorQueue;
-
-struct FloorButton {
-    gpio_num_t pin;
-    int floor;
-    bool lastState;
-    TickType_t lastDebounceTime;
-};
-
-const TickType_t DEBOUNCE_DELAY_MS = 50;
-
-FloorButton buttons[3] = {
-    {BTN_FLOOR_1, 1, true, 0},
-    {BTN_FLOOR_2, 2, true, 0},
-    {BTN_FLOOR_3, 3, true, 0}
-};
-
 // HARDWARE INITIALIZATION FUNCTIONS
 void configureButtons() {
     gpio_config_t config = {};
@@ -112,6 +95,22 @@ void configureDisplay() {
     ESP_ERROR_CHECK(gpio_set_level(SEG_G, 0));
 }
 
+QueueHandle_t elevatorQueue;
+
+struct FloorButton {
+    gpio_num_t pin;
+    int floor;
+    bool lastState;
+    TickType_t lastDebounceTime;
+};
+
+const TickType_t DEBOUNCE_DELAY_MS = 50;
+
+FloorButton buttons[3] = {
+    {BTN_FLOOR_1, 1, true, 0},
+    {BTN_FLOOR_2, 2, true, 0},
+    {BTN_FLOOR_3, 3, true, 0}
+};
 
 // INPUT HANDLER TASK
 void inputHandlerTask(void *param) {
@@ -149,7 +148,7 @@ void inputHandlerTask(void *param) {
 }
 
 // DISPLAY CONTROL FUNCTION
-void setFloorDisplay(int floor) {
+void floorDisplay(int floor) {
     if(floor < 1 || floor > 3) {
         ESP_LOGW(TAG, "Invalid floor number: %d", floor);
         return;
@@ -162,6 +161,93 @@ void setFloorDisplay(int floor) {
     }
 }
 
+enum ElevatorState {
+    DOORS_OPEN,
+    DOORS_CLOSING,
+    MOVING,
+    DOORS_OPENING
+};
+
+void clearPendingLed(int floor) {
+    if (floor == 1) {
+        ESP_ERROR_CHECK(gpio_set_level(LED_FLOOR_1, 0));
+    } else if (floor == 2) {
+        ESP_ERROR_CHECK(gpio_set_level(LED_FLOOR_2, 0));
+    } else if (floor == 3) {
+        ESP_ERROR_CHECK(gpio_set_level(LED_FLOOR_3, 0));
+    }
+}
+
+void elevatorControllerTask(void *param) {
+    ESP_LOGI(TAG, "Elevator Controller Task started on Core %d.", xPortGetCoreID());
+
+    ElevatorState state = DOORS_OPEN;
+    int currentFloor = 1;
+    int targetFloor = 1;
+
+    while(true) {
+        switch (state) {
+            case DOORS_OPEN: 
+            {
+                ESP_LOGI(TAG, "Doors are open at Floor %d.", currentFloor);
+                
+                int requestedFloor = 0;
+                if (xQueueReceive(elevatorQueue, &requestedFloor, portMAX_DELAY) == pdTRUE) {
+                    if (requestedFloor != currentFloor) {
+                        targetFloor = requestedFloor;
+                        ESP_LOGI(TAG, "Request accepted for Floor %d. State -> DOORS_CLOSING", targetFloor);
+                        state = DOORS_CLOSING;
+                    } else {
+                        ESP_LOGI(TAG, "Already at Floor %d. Ignoring request.", currentFloor);
+                        clearPendingLed(requestedFloor);
+                    }
+                }
+                break;
+            }
+            case DOORS_CLOSING: 
+            {
+                ESP_LOGI(TAG, "Doors are closing...");
+                vTaskDelay(pdMS_TO_TICKS(1500));
+                ESP_LOGI(TAG, "Doors closed. State -> MOVING to Floor %d", targetFloor);
+                state = MOVING;
+                break;
+            }
+            case MOVING: 
+            {
+                int direction = (targetFloor > currentFloor) ? 1 : -1;
+
+                while (currentFloor != targetFloor) {
+                    for (int i = 0; i < 6; ++i) {
+                        gpio_set_level(LED_MOVING, 1);
+                        vTaskDelay(pdMS_TO_TICKS(250));
+                        gpio_set_level(LED_MOVING, 0);
+                        vTaskDelay(pdMS_TO_TICKS(250));
+                    }
+                    currentFloor += direction;
+                    floorDisplay(currentFloor);
+                    ESP_LOGI(TAG, "Elevator reached Floor %d", currentFloor);
+                }
+                ESP_LOGI(TAG, "Elevator arrived at Floor %d. State -> DOORS_OPENING", currentFloor);
+                state = DOORS_OPENING;
+                break;
+            }
+            case DOORS_OPENING: 
+            {
+                ESP_LOGI(TAG, "Doors are opening...");
+                vTaskDelay(pdMS_TO_TICKS(1500));
+                ESP_LOGI(TAG, "Doors opened at Floor %d. State -> DOORS_OPEN", currentFloor);
+                clearPendingLed(currentFloor);
+                state = DOORS_OPEN;
+                break;
+            }
+            default:
+                ESP_LOGE(TAG, "Unknown state encountered!");
+                state = DOORS_OPEN; // Reset to a safe state
+                break;
+        }
+    }
+}
+
 extern "C" void app_main() {
     ESP_LOGI(TAG, "Starting Elevator Control System...");
 
@@ -171,7 +257,7 @@ extern "C" void app_main() {
 
     ESP_LOGI(TAG, "Hardware initialized successfully.");
 
-    setFloorDisplay(1); 
+    floorDisplay(1); 
 
     elevatorQueue = xQueueCreate(10, sizeof(int));
     if (elevatorQueue == NULL) {
@@ -187,11 +273,26 @@ extern "C" void app_main() {
         nullptr, 
         5, 
         nullptr, 
-        0
+        0 // core id
     );
 
     if(result != pdPASS) {
         ESP_LOGE(TAG, "Failed to create test polling task!");
+        return;
+    }
+
+    BaseType_t result2 = xTaskCreatePinnedToCore(
+        elevatorControllerTask, 
+        "ElevatorControllerTask", 
+        2048, 
+        nullptr, 
+        4, 
+        nullptr, 
+        1 // core id
+    );
+
+    if(result2 != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create elevator controller task!");
         return;
     }
 }
