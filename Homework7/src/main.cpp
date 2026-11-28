@@ -1,55 +1,49 @@
 #include "lcd.h"
+#include "buzzer.h"
+#include "button.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-static const char *TAG = "MAIN";
+static const char *TAG = "TEST_STEP2";
 
-// Frame 1: bomb with a spark
-static const uint8_t BOMB_FRAME_1[8] = {
-    0b00101,
-    0b00010,
-    0b00100,
-    0b01110,
-    0b11111,
-    0b11111,
-    0b01110,
-    0b00000
+static const SoundEffect EFFECTS[] = {
+    SoundEffect::TICK,
+    SoundEffect::MODULE_CLEAR,
+    SoundEffect::PENALTY,
+    SoundEffect::WIN,
+    SoundEffect::BOOM
 };
 
-// Frame 2: bomb with a slightly different spark
-static const uint8_t BOMB_FRAME_2[8] = {
-    0b00010,
-    0b00101,
-    0b00100,
-    0b01110,
-    0b11111,
-    0b11111,
-    0b01110,
-    0b00000
+static const char *EFFECT_NAMES[] = {
+    "SFX: TICK       ",
+    "SFX: MODULE CLEAR  ",
+    "SFX: PENALTY    ",
+    "SFX: WIN        ",
+    "SFX: BOOM       "
 };
 
 extern "C" void app_main(void) {
-    ESP_LOGI(TAG, "Initializing LCD...");
     lcdInit();
-
-    lcdCreateChar(0, BOMB_FRAME_1);
-    lcdCreateChar(1, BOMB_FRAME_2);
+    buzzerInit();
+    buttonInit();
 
     lcdClear();
-    lcdSetCursor(2, 0);
-    lcdPrint("BOMB DEFUSAL");
-    lcdSetCursor(1, 1);
-    lcdPrint("Press to Start");
+    lcdSetCursor(0, 0);
+    lcdPrint("Press Button:");
+    lcdSetCursor(0, 1);
+    lcdPrint("Ready...");
 
-    uint8_t frame = 0;
+    int idx = 0;
     while (true) {
-        lcdSetCursor(0, 0);
-        lcdWriteChar(frame);
-        lcdSetCursor(15, 0);
-        lcdWriteChar(frame);
+        if (buttonWasPressed()) {
+            ESP_LOGI(TAG, "Playing %s", EFFECT_NAMES[idx]);
+            lcdSetCursor(0, 1);
+            lcdPrint(EFFECT_NAMES[idx]);
+            buzzerPlay(EFFECTS[idx]);
 
-        frame = 1 - frame;
-        vTaskDelay(pdMS_TO_TICKS(300));
+            idx = (idx + 1) % 5;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
