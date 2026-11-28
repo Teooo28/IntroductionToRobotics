@@ -1,49 +1,33 @@
+#include <cstdio>
 #include "lcd.h"
-#include "buzzer.h"
-#include "button.h"
+#include "ultrasonic.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-static const char *TAG = "TEST_STEP2";
-
-static const SoundEffect EFFECTS[] = {
-    SoundEffect::TICK,
-    SoundEffect::MODULE_CLEAR,
-    SoundEffect::PENALTY,
-    SoundEffect::WIN,
-    SoundEffect::BOOM
-};
-
-static const char *EFFECT_NAMES[] = {
-    "SFX: TICK       ",
-    "SFX: MODULE CLEAR  ",
-    "SFX: PENALTY    ",
-    "SFX: WIN        ",
-    "SFX: BOOM       "
-};
+static const char *TAG = "TEST_HC_SR04";
 
 extern "C" void app_main(void) {
     lcdInit();
-    buzzerInit();
-    buttonInit();
+    ultrasonicInit();
 
     lcdClear();
     lcdSetCursor(0, 0);
-    lcdPrint("Press Button:");
-    lcdSetCursor(0, 1);
-    lcdPrint("Ready...");
+    lcdPrint("HC-SR04 Test:");
 
-    int idx = 0;
+    char line[17];
     while (true) {
-        if (buttonWasPressed()) {
-            ESP_LOGI(TAG, "Playing %s", EFFECT_NAMES[idx]);
-            lcdSetCursor(0, 1);
-            lcdPrint(EFFECT_NAMES[idx]);
-            buzzerPlay(EFFECTS[idx]);
-
-            idx = (idx + 1) % 5;
+        float dist = ultrasonicGetDistanceCm();
+        if (dist > 0.0f) {
+            snprintf(line, sizeof(line), "Dist: %5.1f cm  ", dist);
+            ESP_LOGI(TAG, "Distance: %.1f cm", dist);
+        } else {
+            snprintf(line, sizeof(line), "No valid echo   ");
+            ESP_LOGW(TAG, "No valid echo");
         }
-        vTaskDelay(pdMS_TO_TICKS(10));
+
+        lcdSetCursor(0, 1);
+        lcdPrint(line);
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
