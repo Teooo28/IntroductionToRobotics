@@ -7,6 +7,7 @@ idf_component_register(
         "ultrasonic.cpp"
         "ldr.cpp"
         "mpu6050.cpp"
+        "game.cpp"
     INCLUDE_DIRS "." "../include"
     PRIV_REQUIRES
         esp_adc
