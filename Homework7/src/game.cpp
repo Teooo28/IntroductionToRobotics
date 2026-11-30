@@ -7,21 +7,20 @@
 #include "mpu6050.h"
 #include "esp_timer.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include <cstdio>
 
 static const char *TAG = "GAME";
 
-// personalized characters for LCD (slot 0..7)
-enum CustomChar : uint8_t {
-    CHAR_BOMB_1 = 0,
-    CHAR_BOMB_2 = 1,
-    CHAR_BOOM_1 = 2,
-    CHAR_BOOM_2 = 3,
-    CHAR_BLOCK  = 4, // full block (█) for filling progress bars
-    CHAR_CHECK  = 5, // checkmark (✓)
-    CHAR_SKULL  = 6, // danger (X)
-    CHAR_ARROW  = 7  // cursor / selector (→)
-};
+// --- CGRAM custom character slots (max 8) ---
+static constexpr uint8_t CHAR_BOMB_1 = 0;
+static constexpr uint8_t CHAR_BOMB_2 = 1;
+static constexpr uint8_t CHAR_BOOM_1 = 2;
+static constexpr uint8_t CHAR_BOOM_2 = 3;
+static constexpr uint8_t CHAR_BLOCK  = 4;
+static constexpr uint8_t CHAR_CHECK  = 5;
+static constexpr uint8_t CHAR_SKULL  = 6;
+static constexpr uint8_t CHAR_ARROW  = 7;
 
 static const uint8_t PAT_BOMB_1[8] = {0b00101,0b00010,0b00100,0b01110,0b11111,0b11111,0b01110,0b00000};
 static const uint8_t PAT_BOMB_2[8] = {0b00010,0b00101,0b00100,0b01110,0b11111,0b11111,0b01110,0b00000};
@@ -52,8 +51,38 @@ static int64_t lastAnimUs      = 0; // for the animations on the LCD
 static int64_t stateEnterUs    = 0; // when I entered the current state
 static uint8_t animFrame       = 0; // for simple 2-frame animations (bomb, explosion, etc.)
 
-// Internal functions
+static int64_t lastUpdateUs = 0;
 
+// --- Module 1 (HC-SR04) ---
+static float m1TargetCm   = 13.0f;
+static float m1HoldTimeMs = 0.0f;
+static constexpr float M1_TOLERANCE_CM = 1.5f;
+static constexpr float M1_REQUIRED_MS  = 3000.0f; // 3 seconds
+
+// --- Module 2 state (LDR Optical Reflex) ---
+static constexpr int M2_TRACK_LEN   = 12;
+static constexpr int M2_TARGET_HITS = 3;
+static constexpr int M2_PENALTY_SEC = 5;
+
+static int   m2CursorPos      = 0;
+static int   m2Direction      = 1;     // +1 right, -1 left
+static int   m2TargetCenter   = 6;     // Target zone is [center-1 .. center+1]
+static int   m2Hits           = 0;
+static float m2StepTimerMs    = 0.0f;
+static float m2StepIntervalMs = 180.0f;
+static float m2FeedbackMs     = 0.0f;  // Shows brief "-5s PENALTY!" banner
+static bool  m2WasCovered     = false;
+
+// --- Module 3 state (MPU6050 2D Spirit Level: 7 slots per axis) ---
+static constexpr int   M3_SLOTS       = 7;       // Slots 0..6 (center is 3)
+static constexpr float M3_REQUIRED_MS = 2500.0f; // Hold both axes aligned for 2.5s
+static constexpr float M3_MAX_TILT_G  = 0.6f;    // +/-0.6g maps to slots 0..6
+
+static int   m3TargetX    = 1;
+static int   m3TargetY    = 5;
+static float m3HoldTimeMs = 0.0f;
+
+// Internal functions
 static void loadCustomChars() {
     lcdCreateChar(CHAR_BOMB_1, PAT_BOMB_1);
     lcdCreateChar(CHAR_BOMB_2, PAT_BOMB_2);
@@ -130,11 +159,237 @@ static void changeState(GameState newState) {
     }
 }
 
+// === Module 1 (HC-SR04) ===
+static void initModule1() {
+    // Set a random target distance between 10cm and 16cm (10, 12, 14, or 16)
+    m1TargetCm   = 10.0f + (esp_random() % 4) * 2.0f;
+    m1HoldTimeMs = 0.0f;
+    ESP_LOGI(TAG, "M1 started -> Target: %.1f cm (+/-%.1f)", m1TargetCm, M1_TOLERANCE_CM);
+}
+
+static void updateModule1(float dtMs) {
+    float dist = ultrasonicGetDistanceCm();
+
+    // Map 4..22 cm onto 9 inner LCD slots (2 cm per slot)
+    int targetSlot = static_cast<int>((m1TargetCm - 4.0f) / 2.0f);
+    int handSlot   = -1;
+    if (dist >= 2.0f && dist <= 26.0f) {
+        handSlot = static_cast<int>((dist - 4.0f) / 2.0f);
+        if (handSlot < 0) handSlot = 0;
+        if (handSlot > 8) handSlot = 8;
+    }
+
+    // Logic matches visuals 1:1 — valid only when cursor is directly on '='
+    bool inZone = (handSlot == targetSlot);
+
+    if (inZone) {
+        m1HoldTimeMs += dtMs;
+        if (m1HoldTimeMs >= M1_REQUIRED_MS) {
+            changeState(GameState::MODULE_CLEARED);
+            return;
+        }
+    } else {
+        m1HoldTimeMs -= dtMs * 1.8f;
+        if (m1HoldTimeMs < 0.0f) m1HoldTimeMs = 0.0f;
+    }
+
+    // Draw Row 2: "[----=----] ██.."
+    lcdSetCursor(0, 1);
+    lcdWriteChar('[');
+    for (int i = 0; i < 9; i++) {
+        if (i == handSlot) {
+            lcdWriteChar(inZone ? CHAR_CHECK : CHAR_ARROW);
+        } else if (i == targetSlot) {
+            lcdWriteChar('=');
+        } else {
+            lcdWriteChar('-');
+        }
+    }
+    lcdWriteChar(']');
+    lcdWriteChar(' ');
+
+    // Draw 4-block hold progress bar
+    int filled = static_cast<int>((m1HoldTimeMs / M1_REQUIRED_MS) * 4.0f);
+    if (filled > 4) filled = 4;
+    for (int i = 0; i < 4; i++) {
+        lcdWriteChar(i < filled ? CHAR_BLOCK : '.');
+    }
+}
+
+// === Module 2 (LDR Optical Reflex) ===
+static void initModule2() {
+    m2CursorPos      = 0;
+    m2Direction      = 1;
+    m2TargetCenter   = 2 + (esp_random() % 8); // Left cell of the 2-cell target "[]"
+    m2Hits           = 0;
+    m2StepTimerMs    = 0.0f;
+    m2StepIntervalMs = 130.0f;
+    m2FeedbackMs     = 0.0f;
+    ldrCalibrateAmbient();
+    m2WasCovered     = ldrIsCovered();
+    ESP_LOGI(TAG, "M2 started -> Target center: %d", m2TargetCenter);
+}
+
+static void updateModule2(float dtMs) {
+    // 1. Show brief penalty banner without blocking the timer
+    if (m2FeedbackMs > 0.0f) {
+        m2FeedbackMs -= dtMs;
+        lcdSetCursor(0, 1);
+        lcdPrint("  -5s PENALTY!  ");
+        return;
+    }
+
+    // 2. Move the sweeping cursor
+    m2StepTimerMs += dtMs;
+    if (m2StepTimerMs >= m2StepIntervalMs) {
+        m2StepTimerMs -= m2StepIntervalMs;
+        m2CursorPos += m2Direction;
+        if (m2CursorPos >= M2_TRACK_LEN - 1) {
+            m2CursorPos = M2_TRACK_LEN - 1;
+            m2Direction = -1;
+        } else if (m2CursorPos <= 0) {
+            m2CursorPos = 0;
+            m2Direction = 1;
+        }
+    }
+
+    // 3. Detect rising edge on LDR cover (uncovered -> covered)
+    bool covered = ldrIsCovered();
+    bool triggered = covered && !m2WasCovered;
+    m2WasCovered = covered;
+
+    if (triggered) {
+        // 2-cell target: [m2TargetCenter, m2TargetCenter + 1]
+        bool hit = (m2CursorPos == m2TargetCenter) ||
+                   (m2CursorPos == m2TargetCenter + 1);
+
+        if (hit) {
+            m2Hits++;
+            ESP_LOGI(TAG, "M2 HIT! (%d/%d)", m2Hits, M2_TARGET_HITS);
+
+            if (m2Hits >= M2_TARGET_HITS) {
+                changeState(GameState::MODULE_CLEARED);
+                return;
+            }
+
+            // Speed up and pick a new target position for the next hit
+            buzzerPlay(SoundEffect::TICK);
+            m2StepIntervalMs -= 25.0f; // 130 -> 105 -> 80 ms
+            m2TargetCenter = 2 + (esp_random() % 8);
+        } else {
+            // Missed: apply -5s time penalty
+            ESP_LOGW(TAG, "M2 MISS! -%ds penalty", M2_PENALTY_SEC);
+            buzzerPlay(SoundEffect::PENALTY);
+            timeLeftSec -= M2_PENALTY_SEC;
+            if (timeLeftSec <= 0) {
+                timeLeftSec = 0;
+                changeState(GameState::EXPLODED);
+                return;
+            }
+            m2FeedbackMs = 600.0f;
+            return;
+        }
+    }
+
+    // 4. Draw Row 2: "---*--[]---- 1/3"
+    lcdSetCursor(0, 1);
+    for (int i = 0; i < M2_TRACK_LEN; i++) {
+        if (i == m2CursorPos) {
+            lcdWriteChar('*');
+        } else if (i == m2TargetCenter) {
+            lcdWriteChar('[');
+        } else if (i == m2TargetCenter + 1) {
+            lcdWriteChar(']');
+        } else {
+            lcdWriteChar('-');
+        }
+    }
+
+    char score[5];
+    snprintf(score, sizeof(score), " %d/%d", m2Hits, M2_TARGET_HITS);
+    lcdPrint(score);
+}
+
+// === Module 3 (MPU6050 Gyro Stabilizer) ===
+// Maps an acceleration axis [-M3_MAX_TILT_G .. +M3_MAX_TILT_G] to slots 0..6
+static int mapAccelToSlot(float accelG) {
+    float normalized = (accelG + M3_MAX_TILT_G) / (2.0f * M3_MAX_TILT_G);
+    if (normalized < 0.0f) normalized = 0.0f;
+    if (normalized > 1.0f) normalized = 1.0f;
+    return static_cast<int>(normalized * (M3_SLOTS - 1) + 0.5f);
+}
+
+// Draws a 7-slot axis gauge: "X[---o---]" (10 chars total)
+static void drawAxisGauge(char label, int bubbleSlot, int targetSlot, bool aligned) {
+    lcdWriteChar(label);
+    lcdWriteChar('[');
+    for (int i = 0; i < M3_SLOTS; i++) {
+        if (i == bubbleSlot) {
+            lcdWriteChar(aligned ? CHAR_CHECK : 'o');
+        } else if (i == targetSlot) {
+            lcdWriteChar('=');
+        } else {
+            lcdWriteChar('-');
+        }
+    }
+    lcdWriteChar(']');
+}
+
+static void initModule3() {
+    // Pick targets in 1..5 (avoids extreme edges and flat-center 3,3)
+    do {
+        m3TargetX = 1 + (esp_random() % 5);
+        m3TargetY = 1 + (esp_random() % 5);
+    } while (m3TargetX == 3 && m3TargetY == 3);
+
+    m3HoldTimeMs = 0.0f;
+    ESP_LOGI(TAG, "M3 started -> Target X:%d, Y:%d", m3TargetX, m3TargetY);
+}
+
+static void updateModule3(float dtMs) {
+    // 1. Read both axes and map each to slots 0..6
+    int slotX = mapAccelToSlot(mpuGetAccelX());
+    int slotY = mapAccelToSlot(mpuGetAccelY());
+
+    bool alignedX = (slotX == m3TargetX);
+    bool alignedY = (slotY == m3TargetY);
+
+    // 2. Fill progress only while both axes are locked on target
+    if (alignedX && alignedY) {
+        m3HoldTimeMs += dtMs;
+        if (m3HoldTimeMs >= M3_REQUIRED_MS) {
+            changeState(GameState::MODULE_CLEARED);
+            return;
+        }
+    } else {
+        m3HoldTimeMs -= dtMs * 1.4f;
+        if (m3HoldTimeMs < 0.0f) m3HoldTimeMs = 0.0f;
+    }
+
+    // 3. Draw Row 1: "X[---o---] 00:32" (16 chars exact)
+    lcdSetCursor(0, 0);
+    drawAxisGauge('X', slotX, m3TargetX, alignedX);
+    char timerStr[7];
+    snprintf(timerStr, sizeof(timerStr), " 00:%02d", timeLeftSec);
+    lcdPrint(timerStr);
+
+    // 4. Draw Row 2: "Y[---=---]  ██.." (16 chars exact)
+    lcdSetCursor(0, 1);
+    drawAxisGauge('Y', slotY, m3TargetY, alignedY);
+    lcdPrint("  ");
+
+    int filled = static_cast<int>((m3HoldTimeMs / M3_REQUIRED_MS) * 4.0f);
+    if (filled > 4) filled = 4;
+    for (int i = 0; i < 4; i++) {
+        lcdWriteChar(i < filled ? CHAR_BLOCK : '.');
+    }
+}
+
 static void startNewGame() {
     currentModule = 1;
     timeLeftSec   = INITIAL_TIME_SEC;
     lastTickUs    = esp_timer_get_time();
-    ldrCalibrateAmbient(); // calibrate the LDR sensor for ambient light every time we start a new game
+    initModule1();
     changeState(GameState::PLAYING);
 }
 
@@ -174,6 +429,9 @@ void gameUpdate() {
     int64_t nowUs = esp_timer_get_time();
     bool btnPressed = buttonWasPressed();
 
+    float dtMs = (lastUpdateUs == 0) ? 30.0f : (nowUs - lastUpdateUs) / 1000.0f;
+    lastUpdateUs = nowUs;
+
     switch (state) {
         case GameState::START_SCREEN:
             if (nowUs - lastAnimUs >= 300000) {
@@ -191,24 +449,37 @@ void gameUpdate() {
             updateGlobalTimer(nowUs);
             if (state != GameState::PLAYING) break; // time ran out, we exploded, no need to continue
 
-            drawHeader();
-
-            // PLACEHOLDER TEMPORAR: testăm tranziția între module din buton
-            lcdSetCursor(0, 1);
-            lcdPrint("Test: Press Btn ");
-            if (btnPressed) {
-                if (currentModule < 4) {
-                    changeState(GameState::MODULE_CLEARED);
-                } else {
-                    changeState(GameState::DEFUSED);
-                }
+            if (currentModule != 3) {
+                drawHeader();
             }
-            break;
+
+            switch (currentModule) {
+                case 1:
+                    updateModule1(dtMs);
+                    break;
+                case 2:
+                    updateModule2(dtMs);
+                    break;
+                case 3:
+                    updateModule3(dtMs);
+                    break;
+                default:
+                    // Placeholder temporar pentru modulele 2..4 (până le scriem)
+                    lcdSetCursor(0, 1);
+                    lcdPrint("Test: Press Btn ");
+                    if (btnPressed) {
+                        if (currentModule < 4) changeState(GameState::MODULE_CLEARED);
+                        else changeState(GameState::DEFUSED);
+                    }
+                    break;
+}           break;
 
         case GameState::MODULE_CLEARED:
             // after 0.9s, go to the next module and return to PLAYING state
             if (nowUs - stateEnterUs >= 900000) {
                 currentModule++;
+                if (currentModule == 2) initModule2();
+                if (currentModule == 3) initModule3();
                 lastTickUs = nowUs; // reset the timer for the next module
                 changeState(GameState::PLAYING);
             }

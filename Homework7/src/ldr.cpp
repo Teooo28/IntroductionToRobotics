@@ -9,7 +9,7 @@
 static const char *TAG = "LDR";
 
 static adc_oneshot_unit_handle_t adcHandle = nullptr;
-static int ambientLevel = 2500;
+static float ambientLevel = 2500.0f; // Default value, will be calibrated at runtime
 static bool coveredState = false;
 
 void ldrInit() {
@@ -38,21 +38,39 @@ void ldrCalibrateAmbient() {
         sum += ldrReadRaw();
         vTaskDelay(pdMS_TO_TICKS(10));
     }
-    ambientLevel = static_cast<int>(sum / SAMPLES);
-    ESP_LOGI(TAG, "Ambient light calibrated: %d", ambientLevel);
+    ambientLevel = static_cast<float>(sum) / SAMPLES;
+    ESP_LOGI(TAG, "Ambient light calibrated: %.0f", ambientLevel);
 }
+
+// Converts a raw ADC value into the LDR resistance expressed in units of the fixed
+// divider resistor (10k). Derived from the voltage divider: R_ldr = R_fixed * (4095 - raw) / raw
+static float toX(float raw) {
+    if (raw < 1.0f)    raw = 1.0f;
+    if (raw > 4090.0f) raw = 4090.0f;
+    return (4095.0f - raw) / raw;
+}
+
+// Thresholds on the ratio between the current LDR resistance and the ambient LDR resistance.
+// Resistance reacts to light changes the same way in bright and dark rooms, so one ratio works everywhere.
+constexpr float COVER_RATIO   = 1.8f; // enters COVERED when R_ldr > 1.8x ambient R_ldr
+constexpr float UNCOVER_RATIO = 1.4f; // exits COVERED when R_ldr < 1.4x ambient R_ldr (hysteresis)
 
 bool ldrIsCovered() {
     int val = ldrReadRaw();
-    // Histerezis: enters the COVERED state when the light level drops below 60% of the ambient level,
-    // and exits the COVERED state when the light level rises above 72% of the ambient level.
-    int darkThreshold  = static_cast<int>(ambientLevel * 0.60f);
-    int lightThreshold = static_cast<int>(ambientLevel * 0.72f);
 
-    if (!coveredState && val < darkThreshold) {
+    if (!coveredState) {
+        ambientLevel += 0.02f * (val - ambientLevel); // Slow exponential moving average for ambient light
+    }
+
+    float x     = toX(static_cast<float>(val));
+    float xAmb  = toX(ambientLevel);
+    float ratio = x / xAmb;
+
+    if (!coveredState && ratio > COVER_RATIO) {
         coveredState = true;
-    } else if (coveredState && val > lightThreshold) {
+    } else if (coveredState && ratio < UNCOVER_RATIO) {
         coveredState = false;
     }
+
     return coveredState;
 }
