@@ -3,22 +3,20 @@
 ## Tech Stack
 **C++ | ESP-IDF | FreeRTOS | LEDC PWM | ADC | I2C**
 
----
-
 ## Game Design
 
 ### Concept
-**Bomb Defusal** is a time-pressured puzzle game inspired by *Keep Talking and Nobody Explodes*. A bomb is ticking and I have to defuse it by clearing four modules, one after another, before the 60 second timer reaches zero. Every module uses a different sensor, so the player uses hands and body (distance, light, tilt) instead of a normal gamepad.
+**Bomb Defusal** is a time-pressured puzzle game inspired by *Keep Talking and Nobody Explodes*. A bomb is ticking and the player has to defuse it by clearing four modules, one after another, before the 60 second timer reaches zero. Every module uses a different sensor, so the player uses hands and body (distance, light, tilt) instead of a normal gamepad.
 
 ### Gameplay
 The game has these states: **Start Screen -> Playing -> Module Cleared (short banner) -> Defused (win) / Exploded (game over) -> back to Start Screen**.
 
 When the game starts, the global timer shows 60 seconds and counts down. The four modules are played in order:
 
-1. **Module 1 - Distance Lock (HC-SR04):** a random target distance is chosen (10, 12, 14 or 16 cm). Put your hand over the sensor so it is inside the target window (the target cm up to target + 2 cm) and keep it there for **3 seconds**. If the hand leaves the window, the progress bar goes down faster than it went up.
-2. **Module 2 - Optical Reflex (photoresistor):** a cursor `*` sweeps left and right on the second row. Cover the photoresistor exactly when the cursor is on the target `[]`. **3 hits** clear the module and the cursor gets faster after every hit (130 ms -> 105 ms -> 80 ms per step). A miss costs **-5 seconds**.
-3. **Module 3 - Gyro Stabilizer (MPU6050):** tilt the board so both bubbles (X and Y) go on their targets `=`. Hold it steady for **2.5 seconds**. If one of the axes leaves the target, the progress goes down.
-4. **Module 4 - Blind Cut (MPU6050 + photoresistor + button):** the game shows **3 combinations** (for example `LFT+DARK`), one at a time, and I have to memorize them (the timer is paused while they are shown). After that the screen only says `BLIND CUT`. For each step I must tilt the board (left / center / right), cover or uncover the photoresistor (DARK / LITE) and press the **CUT** button. A correct cut goes to the next step. A wrong cut costs **-5 seconds** and the sequence is shown again from step 1. After 3 correct cuts the bomb is defused.
+1. **Module 1 - Distance Lock (HC-SR04):** a random target distance is chosen (10, 12, 14 or 16 cm). The player holds a hand over the sensor, inside the target window (from the target cm up to target + 2 cm), for **3 seconds**. If the hand leaves the window, the progress bar goes down faster than it went up.
+2. **Module 2 - Optical Reflex (photoresistor):** a cursor `*` sweeps left and right on the second row. The player covers the photoresistor exactly when the cursor is on the target `[]`. **3 hits** clear the module and the cursor gets faster after every hit (130 ms -> 105 ms -> 80 ms per step). A miss costs **-5 seconds**.
+3. **Module 3 - Gyro Stabilizer (MPU6050):** the player tilts the board so both bubbles (X and Y) go on their targets `=` and holds it steady for **2.5 seconds**. If one of the axes leaves the target, the progress goes down.
+4. **Module 4 - Blind Cut (MPU6050 + photoresistor + button):** the game shows **3 combinations** (for example `LFT+DARK`), one at a time, and the player has to memorize them (the timer is paused while they are shown). After that the screen only says `BLIND CUT`. For each step the player must tilt the board (left / center / right), cover or uncover the photoresistor (DARK / LITE) and press the **CUT** button. A correct cut goes to the next step. A wrong cut costs **-5 seconds** and the sequence is shown again from step 1. After 3 correct cuts the bomb is defused.
 
 If the timer reaches `00:00` at any moment, the bomb explodes. On the end screens, pressing the button restarts the game.
 
@@ -61,7 +59,7 @@ No sensor just displays a value: every one of them changes what happens in the g
 +----------------+
 ```
 
-**Module 1 - Distance Lock** (`=` is the target, `^` is my hand, `✓` appears when the hand is on the target)
+**Module 1 - Distance Lock** (`=` is the target, `^` is the player's hand, `✓` appears when the hand is on the target)
 ```text
 +----------------+
 |M1:DIST    00:57|
@@ -112,7 +110,7 @@ The distance is measured in a separate task every 60 ms. The game maps 4 - 22 cm
 The accelerometer is read every 40 ms in its own task (range +-2 g). In Module 3 the X and Y values (+-0.6 g) are mapped to 7 slots each. In Module 4 only the Y axis is used and it is converted to LEFT / CENTER / RIGHT with **hysteresis** (enter LEFT/RIGHT at +-0.35 g, go back to CENTER at +-0.20 g) so the value does not jump around at the limit.
 
 ### Photoresistor (Module 2 and 4)
-The LDR is in a voltage divider with a 10 kΩ resistor, so the ADC value goes **down** when the LDR is covered. At first I compared the ADC value with a percentage of the normal light, but that did not work in every room: in a bright room the ADC value is almost flat, so a finger changes it very little, while in a dark room even the shadow of a finger changes it a lot. The fix was to convert the ADC value back to the LDR resistance with the divider formula:
+The LDR is in a voltage divider with a 10 kΩ resistor, so the ADC value goes **down** when the LDR is covered. At first the ADC value was compared with a percentage of the normal light, but that did not work in every room: in a bright room the ADC value is almost flat, so a finger changes it very little, while in a dark room even the shadow of a finger changes it a lot. The fix was to convert the ADC value back to the LDR resistance with the divider formula:
 
 ```
 R_ldr = 10k * (4095 - raw) / raw
@@ -127,7 +125,7 @@ ratio = R_ldr(now) / R_ldr(ambient)
 - `ratio > 1.8` -> **covered**
 - `ratio < 1.4` -> **uncovered** (two thresholds = hysteresis, so it does not flicker)
 
-In my tests with a hand over the sensor the ratio was about 2.2 - 3.0, and the shadow of a finger a few cm away stayed under 1.6, in bright and in dark rooms.
+In the tests with a hand over the sensor the ratio was about 2.2 - 3.0, and the shadow of a finger a few cm away stayed under 1.6, in bright and in dark rooms.
 
 The ambient is set at the start of Module 2 (non-blocking) and it slowly follows the room light while the sensor is uncovered, so a small light change does not break the game. In Module 2, a hit is counted only when the sensor goes from uncovered to covered (rising edge), so holding it covered does nothing.
 
@@ -154,7 +152,7 @@ The ambient is set at the start of Module 2 (non-blocking) and it slowly follows
 
 ### Wiring Details
 - **LDR:** one leg to **3.3 V**, the other leg to GPIO 34 and to a **10 kΩ** resistor that goes to **GND**. That is why the ADC value goes down when the LDR is covered.
-- **HC-SR04:** powered from **5 V**. ECHO outputs 5 V, but the ESP32 pins are 3.3 V only, so I used a voltage divider: **R1 = 2.2 kΩ** between ECHO and GPIO 27 and **R2 = 3.3 kΩ** between GPIO 27 and GND (about 3.0 V at the pin). TRIG goes directly to GPIO 14.
+- **HC-SR04:** powered from **5 V**. ECHO outputs 5 V, but the ESP32 pins are 3.3 V only, so a voltage divider is used: **R1 = 2.2 kΩ** between ECHO and GPIO 27 and **R2 = 3.3 kΩ** between GPIO 27 and GND (about 3.0 V at the pin). TRIG goes directly to GPIO 14.
 - **MPU6050:** powered from **3.3 V**, I2C address `0x68`.
 - **LCD 16x2 (4-bit parallel mode):** powered from **5 V**, **RW connected to GND** (write only). Contrast (`V0`) is set with a **10 kΩ potentiometer** between 5 V and GND. The backlight (`A` / `K`) uses 5 V through a **220 Ω** resistor and GND.
 - **Buzzer:** **passive**, driven with PWM from the LEDC peripheral, the other pin to GND.
