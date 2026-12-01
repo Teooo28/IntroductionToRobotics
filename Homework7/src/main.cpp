@@ -1,6 +1,7 @@
 #include "lcd.h"
 #include "buzzer.h"
 #include "rgb.h"
+#include "wires.h"
 #include "button.h"
 #include "ultrasonic.h"
 #include "ldr.h"
@@ -17,6 +18,7 @@ extern "C" void app_main(void) {
     ldrInit();
     mpuInit();
     rgbInit();
+    wiresInit();
 
     gameInit();
 

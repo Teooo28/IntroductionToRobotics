@@ -7,6 +7,7 @@ idf_component_register(
         "button.cpp"
         "ultrasonic.cpp"
         "ldr.cpp"
+        "wires.cpp"
         "mpu6050.cpp"
         "game.cpp"
     INCLUDE_DIRS "." "../include"

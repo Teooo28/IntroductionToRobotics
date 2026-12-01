@@ -2,6 +2,7 @@
 #include "lcd.h"
 #include "buzzer.h"
 #include "button.h"
+#include "wires.h"
 #include "rgb.h"
 #include "ultrasonic.h"
 #include "ldr.h"
@@ -81,16 +82,18 @@ static int   m3TargetX    = 1;
 static int   m3TargetY    = 5;
 static float m3HoldTimeMs = 0.0f;
 
-// --- Module 4 state (Memory Interlock: MPU6050 + LDR + Button) ---
+// --- Module 4 state (Memory Interlock + Physical Wire Cut) ---
 static constexpr int   M4_TOTAL_CUTS   = 3;
 static constexpr int   M4_PENALTY_SEC  = 5;
-static constexpr float M4_STEP_SHOW_MS = 1400.0f; // Duration each step stays visible
+static constexpr float M4_STEP_SHOW_MS = 1600.0f; // Duration each step stays visible
 static constexpr float M4_STEP_GAP_MS  = 200.0f;  // Brief blank pulse between steps
 
-static TiltDir m4SeqTilt[M4_TOTAL_CUTS];
 static bool    m4SeqDark[M4_TOTAL_CUTS];
+static int     m4SeqWire[M4_TOTAL_CUTS]; // 0 = RED, 1 = GRN, 2 = BLU
+
 static int     m4CutsDone    = 0;
 static bool    m4Showing     = true;
+static bool    m4NeedReplug  = false;
 static int     m4ShowIndex   = 0;
 static float   m4ShowTimerMs = 0.0f;
 static float   m4FeedbackMs  = 0.0f;
@@ -437,57 +440,84 @@ static void updateModule3(float dtMs) {
     }
 }
 
-// === Module 4 (Final Cut: MPU6050 + LDR + Button) ===
-// Generates a 3-step sequence with no duplicate consecutive combinations
+// === Module 4 (Final Cut: LDR + physical wires) ===
+// Each step = LDR state (DARK = covered / LITE = uncovered) + one wire to pull.
+// The 3 wires come in a shuffled order, so every wire is used exactly once.
 static void generateCutSequence() {
-    for (int i = 0; i < M4_TOTAL_CUTS; i++) {
-        TiltDir nextTilt;
-        bool nextDark;
-        do {
-            int r = esp_random() % 3;
-            nextTilt = (r == 0) ? TiltDir::LEFT : (r == 1) ? TiltDir::CENTER : TiltDir::RIGHT;
-            nextDark = (esp_random() % 2) == 1;
-        } while ((i == 0 && nextTilt == TiltDir::CENTER && !nextDark) ||
-                 (i > 0 && nextTilt == m4SeqTilt[i - 1] && nextDark == m4SeqDark[i - 1]));
+    int wireOrder[3] = {0, 1, 2};
+    for (int i = 2; i > 0; i--) {
+        int j = esp_random() % (i + 1);
+        int tmp = wireOrder[i];
+        wireOrder[i] = wireOrder[j];
+        wireOrder[j] = tmp;
+    }
 
-        m4SeqTilt[i] = nextTilt;
-        m4SeqDark[i] = nextDark;
+    bool anyDark = false;
+    for (int i = 0; i < M4_TOTAL_CUTS; i++) {
+        m4SeqDark[i] = (esp_random() % 2) == 1;
+        m4SeqWire[i] = wireOrder[i];
+        anyDark = anyDark || m4SeqDark[i];
+    }
+    // Make sure the light sensor matters at least once per game
+    if (!anyDark) {
+        m4SeqDark[esp_random() % M4_TOTAL_CUTS] = true;
     }
 }
 
 static void initModule4() {
     generateCutSequence();
+    wiresResetTracking();
     m4CutsDone    = 0;
     m4Showing     = true;
+    m4NeedReplug  = !wiresAllConnected();
     m4ShowIndex   = 0;
     m4ShowTimerMs = 0.0f;
     m4FeedbackMs  = 0.0f;
-    ESP_LOGI(TAG, "M4 started -> Memorize 3-step sequence");
+    ESP_LOGI(TAG, "M4 started -> Memorize 3-wire sequence");
 }
 
-static void updateModule4(float dtMs, bool btnPressed) {
-    // 1. Show brief penalty banner without blocking the global timer
+static void updateModule4(float dtMs) {
+    // 1. Show brief penalty banner
     if (m4FeedbackMs > 0.0f) {
         m4FeedbackMs -= dtMs;
         lcdSetCursor(0, 1);
         lcdPrint("  -5s PENALTY!  ");
-        rgbSetColor(255, 0, 0); // Red
+        rgbSetColor(255, 0, 0);
         return;
     }
 
-    TiltDir curTilt = mpuGetTiltDir();
-    bool    curDark = ldrIsCovered();
+    // Sampled every frame so the hysteresis and the ambient light keep tracking
+    bool curDark = ldrIsCovered();
 
-    // 2. Phase A: Display the 3 combinations sequentially for memorization
+    // 2. If any wire is disconnected (before start or after a mistake), wait for replug
+    if (m4NeedReplug) {
+        if (wiresAllConnected()) {
+            m4NeedReplug = false;
+            wiresResetTracking();
+        } else {
+            lcdSetCursor(0, 1);
+            lcdPrint("Plug: ");
+            lcdWriteChar(wiresIsConnected(0) ? '.' : 'R');
+            lcdWriteChar(' ');
+            lcdWriteChar(wiresIsConnected(1) ? '.' : 'G');
+            lcdWriteChar(' ');
+            lcdWriteChar(wiresIsConnected(2) ? '.' : 'B');
+            lcdPrint("     ");
+            rgbSetColor(220, 130, 0);
+            return;
+        }
+    }
+
+    // 3. Phase A: Display the 3 combinations sequentially ("MEM 1: DARK+RED " = 16 chars)
     if (m4Showing) {
         m4ShowTimerMs += dtMs;
         if (m4ShowTimerMs >= M4_STEP_SHOW_MS) {
-            rgbOff();
             m4ShowTimerMs = 0.0f;
             m4ShowIndex++;
             if (m4ShowIndex >= M4_TOTAL_CUTS) {
                 m4Showing = false;
-                buzzerPlay(SoundEffect::TICK); // Audio cue: memorization phase ended
+                wiresResetTracking();
+                buzzerPlay(SoundEffect::TICK);
                 return;
             }
         }
@@ -495,34 +525,34 @@ static void updateModule4(float dtMs, bool btnPressed) {
         lcdSetCursor(0, 1);
         if (m4ShowTimerMs > (M4_STEP_SHOW_MS - M4_STEP_GAP_MS)) {
             rgbOff();
-            lcdPrint("                "); // Brief blank flash between steps
+            lcdPrint("                ");
         } else {
-            rgbSetColor(160, 0, 200); // Purple during memorization
-
-            const char *tiltStr  = (m4SeqTilt[m4ShowIndex] == TiltDir::LEFT)  ? "LFT"
-                                 : (m4SeqTilt[m4ShowIndex] == TiltDir::RIGHT) ? "RGT" : "CTR";
+            rgbSetColor(160, 0, 200);
             const char *lightStr = m4SeqDark[m4ShowIndex] ? "DARK" : "LITE";
+            const char *wireStr  = (m4SeqWire[m4ShowIndex] == 0) ? "RED"
+                                 : (m4SeqWire[m4ShowIndex] == 1) ? "GRN" : "BLU";
 
-            // Draw Row 2: "MEM 1: LFT+DARK " (16 chars exact)
             lcdPrint("MEM ");
             lcdWriteChar('0' + (m4ShowIndex + 1));
             lcdPrint(": ");
-            lcdPrint(tiltStr);
-            lcdWriteChar('+');
             lcdPrint(lightStr);
+            lcdWriteChar('+');
+            lcdPrint(wireStr);
             lcdWriteChar(' ');
         }
         return;
     }
 
-    // 3. Phase B: Blind execution — no prompts, no check indicator
-    if (btnPressed) {
-        bool    interlockReady = (curTilt == m4SeqTilt[m4CutsDone]) &&
-                                 (curDark == m4SeqDark[m4CutsDone]);
+    // 4. Phase B: Blind execution — pull the matching wire while the LDR is in the right state
+    rgbOff();
+    int pulledWire = wiresGetPulled();
+    if (pulledWire != -1) {
+        bool interlockReady = (pulledWire == m4SeqWire[m4CutsDone]) &&
+                              (curDark    == m4SeqDark[m4CutsDone]);
 
         if (interlockReady) {
             m4CutsDone++;
-            ESP_LOGI(TAG, "M4 BLIND CUT OK! (%d/%d)", m4CutsDone, M4_TOTAL_CUTS);
+            ESP_LOGI(TAG, "M4 WIRE %d CUT OK! (%d/%d)", pulledWire, m4CutsDone, M4_TOTAL_CUTS);
 
             if (m4CutsDone >= M4_TOTAL_CUTS) {
                 changeState(GameState::DEFUSED);
@@ -530,7 +560,7 @@ static void updateModule4(float dtMs, bool btnPressed) {
             }
             buzzerPlay(SoundEffect::HIT);
         } else {
-            ESP_LOGW(TAG, "M4 WRONG CUT! -%ds penalty & replay", M4_PENALTY_SEC);
+            ESP_LOGW(TAG, "M4 WRONG WIRE/STATE! -%ds penalty", M4_PENALTY_SEC);
             buzzerPlay(SoundEffect::PENALTY);
             timeLeftUs -= M4_PENALTY_SEC * 1000000LL;
             if (timeLeftUs <= 0) {
@@ -539,9 +569,9 @@ static void updateModule4(float dtMs, bool btnPressed) {
                 return;
             }
 
-            // Penalize time and replay the sequence from step 1
             m4CutsDone    = 0;
             m4FeedbackMs  = 600.0f;
+            m4NeedReplug  = true;
             m4Showing     = true;
             m4ShowIndex   = 0;
             m4ShowTimerMs = 0.0f;
@@ -549,10 +579,10 @@ static void updateModule4(float dtMs, bool btnPressed) {
         }
     }
 
-    // Draw Row 2: "BLIND CUT    1/3" (16 chars exact)
+    // Draw Row 2: "BLIND CUT    0/3" = cuts done / total (16 chars exact)
     lcdSetCursor(0, 1);
     lcdPrint("BLIND CUT    ");
-    lcdWriteChar('0' + (m4CutsDone + 1));
+    lcdWriteChar('0' + m4CutsDone); // cuts already done, same as in the log
     lcdWriteChar('/');
     lcdWriteChar('0' + M4_TOTAL_CUTS);
 }
@@ -640,7 +670,7 @@ void gameUpdate() {
                     updateModule3(dtMs);
                     break;
                 case 4:
-                    updateModule4(dtMs, btnPressed);
+                    updateModule4(dtMs);
                     break;
                 default:
                     break;
