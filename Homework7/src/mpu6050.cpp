@@ -65,13 +65,23 @@ void mpuInit() {
     ESP_ERROR_CHECK(i2c_master_bus_add_device(i2cBus, &devCfg, &mpuDev));
 
     uint8_t whoAmI = 0;
-    ESP_ERROR_CHECK(readRegs(WHO_AM_I, &whoAmI, 1));
+    if (readRegs(WHO_AM_I, &whoAmI, 1) != ESP_OK) {
+        // Don't crash the whole game if the sensor is unplugged: only the tilt modules stop responding
+        ESP_LOGE(TAG, "MPU6050 not responding, check the SDA/SCL wiring");
+        return;
+    }
     ESP_LOGI(TAG, "WHO_AM_I: 0x%02X", whoAmI);
 
     // wake up the MPU6050 and set accelerometer range to ±2g
-    ESP_ERROR_CHECK(writeReg(PWR_MGMT_1, 0x00));
+    if (writeReg(PWR_MGMT_1, 0x00) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to wake up the MPU6050");
+        return;
+    }
     vTaskDelay(pdMS_TO_TICKS(100));
-    ESP_ERROR_CHECK(writeReg(ACCEL_CONFIG, 0x00));
+    if (writeReg(ACCEL_CONFIG, 0x00) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to set the accelerometer range");
+        return;
+    }
 
     xTaskCreate(mpuTask, "mpu_task", 2048, nullptr, 2, nullptr);
     ESP_LOGI(TAG, "MPU6050 initialized");
@@ -84,7 +94,7 @@ TiltDir mpuGetTiltDir() {
     // Use the latest Ay value to determine tilt direction with hysteresis
     float v = latestAy;
 
-    // Histerezis: enter LEFT if v < -0.35, enter RIGHT if v > 0.35, return to CENTER if -0.20 < v < 0.20
+    // Hysteresis: enter LEFT if v < -0.35, enter RIGHT if v > 0.35, return to CENTER if -0.20 < v < 0.20
     if (currentDir == TiltDir::CENTER) {
         if (v < -0.35f) currentDir = TiltDir::LEFT;
         else if (v > 0.35f) currentDir = TiltDir::RIGHT;

@@ -44,9 +44,8 @@ static constexpr int INITIAL_TIME_SEC = 60;
 
 static GameState state = GameState::START_SCREEN;
 static int currentModule = 1; // 1..4
-static int timeLeftSec   = INITIAL_TIME_SEC;
+static int64_t timeLeftUs = INITIAL_TIME_SEC * 1000000LL; // global countdown, in microseconds
 
-static int64_t lastTickUs      = 0; // for the global timer (1s)
 static int64_t lastAnimUs      = 0; // for the animations on the LCD
 static int64_t stateEnterUs    = 0; // when I entered the current state
 static uint8_t animFrame       = 0; // for simple 2-frame animations (bomb, explosion, etc.)
@@ -54,9 +53,8 @@ static uint8_t animFrame       = 0; // for simple 2-frame animations (bomb, expl
 static int64_t lastUpdateUs = 0;
 
 // --- Module 1 (HC-SR04) ---
-static float m1TargetCm   = 13.0f;
+static float m1TargetCm   = 0.0f;
 static float m1HoldTimeMs = 0.0f;
-static constexpr float M1_TOLERANCE_CM = 1.5f;
 static constexpr float M1_REQUIRED_MS  = 3000.0f; // 3 seconds
 
 // --- Module 2 state (LDR Optical Reflex) ---
@@ -66,10 +64,10 @@ static constexpr int M2_PENALTY_SEC = 5;
 
 static int   m2CursorPos      = 0;
 static int   m2Direction      = 1;     // +1 right, -1 left
-static int   m2TargetCenter   = 6;     // Target zone is [center-1 .. center+1]
+static int   m2TargetCenter   = 0;     // Left cell of the 2-cell target "[]"
 static int   m2Hits           = 0;
 static float m2StepTimerMs    = 0.0f;
-static float m2StepIntervalMs = 180.0f;
+static float m2StepIntervalMs = 0.0f;
 static float m2FeedbackMs     = 0.0f;  // Shows brief "-5s PENALTY!" banner
 static bool  m2WasCovered     = false;
 
@@ -81,6 +79,23 @@ static constexpr float M3_MAX_TILT_G  = 0.6f;    // +/-0.6g maps to slots 0..6
 static int   m3TargetX    = 1;
 static int   m3TargetY    = 5;
 static float m3HoldTimeMs = 0.0f;
+
+// --- Module 4 state (Memory Interlock: MPU6050 + LDR + Button) ---
+static constexpr int   M4_TOTAL_CUTS   = 3;
+static constexpr int   M4_PENALTY_SEC  = 5;
+static constexpr float M4_STEP_SHOW_MS = 1400.0f; // Duration each step stays visible
+static constexpr float M4_STEP_GAP_MS  = 200.0f;  // Brief blank pulse between steps
+
+static TiltDir m4SeqTilt[M4_TOTAL_CUTS];
+static bool    m4SeqDark[M4_TOTAL_CUTS];
+static int     m4CutsDone    = 0;
+static bool    m4Showing     = true;
+static int     m4ShowIndex   = 0;
+static float   m4ShowTimerMs = 0.0f;
+static float   m4FeedbackMs  = 0.0f;
+
+// Remaining whole seconds for the LCD (rounded up, so a fresh 60 s timer shows 60)
+static int timeSec() { return static_cast<int>((timeLeftUs + 999999) / 1000000); }
 
 // Internal functions
 static void loadCustomChars() {
@@ -136,10 +151,10 @@ static void changeState(GameState newState) {
         }
 
         case GameState::DEFUSED: {
-            ESP_LOGI(TAG, "State -> DEFUSED! Time left: %ds", timeLeftSec);
+            ESP_LOGI(TAG, "State -> DEFUSED! Time left: %ds", timeSec());
             buzzerPlay(SoundEffect::WIN);
-            char buf[17];
-            snprintf(buf, sizeof(buf), "Time left: %02ds  ", timeLeftSec);
+            char buf[24];
+            snprintf(buf, sizeof(buf), "Time left: %02ds  ", timeSec());
             lcdSetCursor(1, 0);
             lcdWriteChar(CHAR_CHECK);
             lcdPrint(" BOMB DEFUSED");
@@ -164,7 +179,7 @@ static void initModule1() {
     // Set a random target distance between 10cm and 16cm (10, 12, 14, or 16)
     m1TargetCm   = 10.0f + (esp_random() % 4) * 2.0f;
     m1HoldTimeMs = 0.0f;
-    ESP_LOGI(TAG, "M1 started -> Target: %.1f cm (+/-%.1f)", m1TargetCm, M1_TOLERANCE_CM);
+    ESP_LOGI(TAG, "M1 started -> Target window: %.0f-%.0f cm", m1TargetCm, m1TargetCm + 2.0f);
 }
 
 static void updateModule1(float dtMs) {
@@ -273,16 +288,16 @@ static void updateModule2(float dtMs) {
             }
 
             // Speed up and pick a new target position for the next hit
-            buzzerPlay(SoundEffect::TICK);
+            buzzerPlay(SoundEffect::HIT);
             m2StepIntervalMs -= 25.0f; // 130 -> 105 -> 80 ms
             m2TargetCenter = 2 + (esp_random() % 8);
         } else {
             // Missed: apply -5s time penalty
             ESP_LOGW(TAG, "M2 MISS! -%ds penalty", M2_PENALTY_SEC);
             buzzerPlay(SoundEffect::PENALTY);
-            timeLeftSec -= M2_PENALTY_SEC;
-            if (timeLeftSec <= 0) {
-                timeLeftSec = 0;
+            timeLeftUs -= M2_PENALTY_SEC * 1000000LL;
+            if (timeLeftUs <= 0) {
+                timeLeftUs = 0;
                 changeState(GameState::EXPLODED);
                 return;
             }
@@ -369,8 +384,8 @@ static void updateModule3(float dtMs) {
     // 3. Draw Row 1: "X[---o---] 00:32" (16 chars exact)
     lcdSetCursor(0, 0);
     drawAxisGauge('X', slotX, m3TargetX, alignedX);
-    char timerStr[7];
-    snprintf(timerStr, sizeof(timerStr), " 00:%02d", timeLeftSec);
+    char timerStr[12];
+    snprintf(timerStr, sizeof(timerStr), " 00:%02d", timeSec());
     lcdPrint(timerStr);
 
     // 4. Draw Row 2: "Y[---=---]  ██.." (16 chars exact)
@@ -385,10 +400,124 @@ static void updateModule3(float dtMs) {
     }
 }
 
+// === Module 4 (Final Cut: MPU6050 + LDR + Button) ===
+// Generates a 3-step sequence with no duplicate consecutive combinations
+static void generateCutSequence() {
+    for (int i = 0; i < M4_TOTAL_CUTS; i++) {
+        TiltDir nextTilt;
+        bool nextDark;
+        do {
+            int r = esp_random() % 3;
+            nextTilt = (r == 0) ? TiltDir::LEFT : (r == 1) ? TiltDir::CENTER : TiltDir::RIGHT;
+            nextDark = (esp_random() % 2) == 1;
+        } while ((i == 0 && nextTilt == TiltDir::CENTER && !nextDark) ||
+                 (i > 0 && nextTilt == m4SeqTilt[i - 1] && nextDark == m4SeqDark[i - 1]));
+
+        m4SeqTilt[i] = nextTilt;
+        m4SeqDark[i] = nextDark;
+    }
+}
+
+static void initModule4() {
+    generateCutSequence();
+    m4CutsDone    = 0;
+    m4Showing     = true;
+    m4ShowIndex   = 0;
+    m4ShowTimerMs = 0.0f;
+    m4FeedbackMs  = 0.0f;
+    ESP_LOGI(TAG, "M4 started -> Memorize 3-step sequence");
+}
+
+static void updateModule4(float dtMs, bool btnPressed) {
+    // 1. Show brief penalty banner without blocking the global timer
+    if (m4FeedbackMs > 0.0f) {
+        m4FeedbackMs -= dtMs;
+        lcdSetCursor(0, 1);
+        lcdPrint("  -5s PENALTY!  ");
+        return;
+    }
+
+    TiltDir curTilt = mpuGetTiltDir();
+    bool    curDark = ldrIsCovered();
+
+    // 2. Phase A: Display the 3 combinations sequentially for memorization
+    if (m4Showing) {
+        m4ShowTimerMs += dtMs;
+        if (m4ShowTimerMs >= M4_STEP_SHOW_MS) {
+            m4ShowTimerMs = 0.0f;
+            m4ShowIndex++;
+            if (m4ShowIndex >= M4_TOTAL_CUTS) {
+                m4Showing = false;
+                buzzerPlay(SoundEffect::TICK); // Audio cue: memorization phase ended
+                return;
+            }
+        }
+
+        lcdSetCursor(0, 1);
+        if (m4ShowTimerMs > (M4_STEP_SHOW_MS - M4_STEP_GAP_MS)) {
+            lcdPrint("                "); // Brief blank flash between steps
+        } else {
+            const char *tiltStr  = (m4SeqTilt[m4ShowIndex] == TiltDir::LEFT)  ? "LFT"
+                                 : (m4SeqTilt[m4ShowIndex] == TiltDir::RIGHT) ? "RGT" : "CTR";
+            const char *lightStr = m4SeqDark[m4ShowIndex] ? "DARK" : "LITE";
+
+            // Draw Row 2: "MEM 1: LFT+DARK " (16 chars exact)
+            lcdPrint("MEM ");
+            lcdWriteChar('0' + (m4ShowIndex + 1));
+            lcdPrint(": ");
+            lcdPrint(tiltStr);
+            lcdWriteChar('+');
+            lcdPrint(lightStr);
+            lcdWriteChar(' ');
+        }
+        return;
+    }
+
+    // 3. Phase B: Blind execution — no prompts, no check indicator
+    if (btnPressed) {
+        bool    interlockReady = (curTilt == m4SeqTilt[m4CutsDone]) &&
+                                 (curDark == m4SeqDark[m4CutsDone]);
+
+        if (interlockReady) {
+            m4CutsDone++;
+            ESP_LOGI(TAG, "M4 BLIND CUT OK! (%d/%d)", m4CutsDone, M4_TOTAL_CUTS);
+
+            if (m4CutsDone >= M4_TOTAL_CUTS) {
+                changeState(GameState::DEFUSED);
+                return;
+            }
+            buzzerPlay(SoundEffect::HIT);
+        } else {
+            ESP_LOGW(TAG, "M4 WRONG CUT! -%ds penalty & replay", M4_PENALTY_SEC);
+            buzzerPlay(SoundEffect::PENALTY);
+            timeLeftUs -= M4_PENALTY_SEC * 1000000LL;
+            if (timeLeftUs <= 0) {
+                timeLeftUs = 0;
+                changeState(GameState::EXPLODED);
+                return;
+            }
+
+            // Penalize time and replay the sequence from step 1
+            m4CutsDone    = 0;
+            m4FeedbackMs  = 600.0f;
+            m4Showing     = true;
+            m4ShowIndex   = 0;
+            m4ShowTimerMs = 0.0f;
+            return;
+        }
+    }
+
+    // Draw Row 2: "BLIND CUT    1/3" (16 chars exact)
+    lcdSetCursor(0, 1);
+    lcdPrint("BLIND CUT    ");
+    lcdWriteChar('0' + (m4CutsDone + 1));
+    lcdWriteChar('/');
+    lcdWriteChar('0' + M4_TOTAL_CUTS);
+}
+
 static void startNewGame() {
     currentModule = 1;
-    timeLeftSec   = INITIAL_TIME_SEC;
-    lastTickUs    = esp_timer_get_time();
+    timeLeftUs    = INITIAL_TIME_SEC * 1000000LL;
     initModule1();
     changeState(GameState::PLAYING);
 }
@@ -396,26 +525,27 @@ static void startNewGame() {
 // Draws the top row of the LCD with the current module name and the remaining time
 static void drawHeader() {
     const char *names[4] = {"M1:DIST ", "M2:LIGHT", "M3:GYRO ", "M4:CUT  "};
-    char line[17];
-    snprintf(line, sizeof(line), "%s   00:%02d", names[currentModule - 1], timeLeftSec);
+    char line[24];
+    snprintf(line, sizeof(line), "%s   00:%02d", names[currentModule - 1], timeSec());
     lcdSetCursor(0, 0);
     lcdPrint(line);
 }
 
-// Updates the global timer and checks for time expiration. If time runs out, it changes the state to EXPLODED. If there are 10 seconds or less remaining, it plays a ticking sound effect.
-static void updateGlobalTimer(int64_t nowUs) {
-    if (nowUs - lastTickUs >= 1000000) { // 1 second has passed
-        lastTickUs += 1000000;
-        timeLeftSec--;
+// Counts the global timer down by dtUs. When it reaches zero the bomb explodes.
+// In the last 10 seconds a tick sound plays every time a full second passes.
+static void updateGlobalTimer(int64_t dtUs) {
+    int prevSec = static_cast<int>((timeLeftUs + 999999) / 1000000); // whole seconds left, rounded up
+    timeLeftUs -= dtUs;
 
-        if (timeLeftSec <= 0) {
-            timeLeftSec = 0;
-            changeState(GameState::EXPLODED);
-            return;
-        }
-        if (timeLeftSec <= 10) {
-            buzzerPlay(SoundEffect::TICK);
-        }
+    if (timeLeftUs <= 0) {
+        timeLeftUs = 0;
+        changeState(GameState::EXPLODED);
+        return;
+    }
+
+    int curSec = static_cast<int>((timeLeftUs + 999999) / 1000000);
+    if (curSec != prevSec && curSec <= 10) {
+        buzzerPlay(SoundEffect::TICK);
     }
 }
 
@@ -429,7 +559,8 @@ void gameUpdate() {
     int64_t nowUs = esp_timer_get_time();
     bool btnPressed = buttonWasPressed();
 
-    float dtMs = (lastUpdateUs == 0) ? 30.0f : (nowUs - lastUpdateUs) / 1000.0f;
+    int64_t dtUs = (lastUpdateUs == 0) ? 30000 : (nowUs - lastUpdateUs); // time since the previous frame
+    float dtMs = dtUs / 1000.0f;
     lastUpdateUs = nowUs;
 
     switch (state) {
@@ -446,7 +577,10 @@ void gameUpdate() {
             break;
 
         case GameState::PLAYING:
-            updateGlobalTimer(nowUs);
+            // the global timer is paused while Module 4 shows the sequence
+            if (!(currentModule == 4 && m4Showing)) {
+                updateGlobalTimer(dtUs);
+            }
             if (state != GameState::PLAYING) break; // time ran out, we exploded, no need to continue
 
             if (currentModule != 3) {
@@ -463,16 +597,13 @@ void gameUpdate() {
                 case 3:
                     updateModule3(dtMs);
                     break;
-                default:
-                    // Placeholder temporar pentru modulele 2..4 (până le scriem)
-                    lcdSetCursor(0, 1);
-                    lcdPrint("Test: Press Btn ");
-                    if (btnPressed) {
-                        if (currentModule < 4) changeState(GameState::MODULE_CLEARED);
-                        else changeState(GameState::DEFUSED);
-                    }
+                case 4:
+                    updateModule4(dtMs, btnPressed);
                     break;
-}           break;
+                default:
+                    break;
+            }
+            break;
 
         case GameState::MODULE_CLEARED:
             // after 0.9s, go to the next module and return to PLAYING state
@@ -480,7 +611,7 @@ void gameUpdate() {
                 currentModule++;
                 if (currentModule == 2) initModule2();
                 if (currentModule == 3) initModule3();
-                lastTickUs = nowUs; // reset the timer for the next module
+                if (currentModule == 4) initModule4();
                 changeState(GameState::PLAYING);
             }
             break;

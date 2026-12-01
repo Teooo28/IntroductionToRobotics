@@ -8,7 +8,7 @@
 
 static QueueHandle_t sfxQueue = nullptr;
 
-// startsa a tone on the buzzer at the specified frequency (in Hz) for the specified duration (in milliseconds)
+// starts a tone on the buzzer at the specified frequency (in Hz) for the specified duration (in milliseconds)
 static void playTone(uint32_t freqHz, uint32_t durationMs) {
     if (freqHz > 0) {
         ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, freqHz);
@@ -28,6 +28,12 @@ static void buzzerTask(void *arg) {
             switch (effect) {
                 case SoundEffect::TICK:
                     playTone(1200, 40);
+                    break;
+
+                case SoundEffect::HIT:
+                    playTone(988, 35);  // B5
+                    vTaskDelay(pdMS_TO_TICKS(10));
+                    playTone(1319, 70); // E6
                     break;
 
                 case SoundEffect::MODULE_CLEAR:
