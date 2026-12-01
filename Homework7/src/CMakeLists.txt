@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "main.cpp"
         "lcd.cpp"
+        "rgb.cpp"
         "buzzer.cpp"
         "button.cpp"
         "ultrasonic.cpp"

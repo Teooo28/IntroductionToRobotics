@@ -2,6 +2,7 @@
 #include "lcd.h"
 #include "buzzer.h"
 #include "button.h"
+#include "rgb.h"
 #include "ultrasonic.h"
 #include "ldr.h"
 #include "mpu6050.h"
@@ -118,6 +119,7 @@ static void changeState(GameState newState) {
     switch (state) {
         case GameState::START_SCREEN:
             ESP_LOGI(TAG, "State -> START_SCREEN");
+            rgbSetColor(0, 40, 120);
             lcdSetCursor(2, 0);
             lcdPrint("BOMB DEFUSAL");
             lcdSetCursor(1, 1);
@@ -126,10 +128,12 @@ static void changeState(GameState newState) {
 
         case GameState::PLAYING:
             ESP_LOGI(TAG, "State -> PLAYING (Module %d)", currentModule);
+            rgbOff();
             break;
 
         case GameState::MODULE_CLEARED: {
             ESP_LOGI(TAG, "Module %d CLEARED!", currentModule);
+            rgbSetColor(0, 220, 0);
             buzzerPlay(SoundEffect::MODULE_CLEAR);
 
             // 1st row: "MODULE 1/4  ✓"
@@ -152,6 +156,7 @@ static void changeState(GameState newState) {
 
         case GameState::DEFUSED: {
             ESP_LOGI(TAG, "State -> DEFUSED! Time left: %ds", timeSec());
+            rgbSetColor(0, 255, 0);
             buzzerPlay(SoundEffect::WIN);
             char buf[24];
             snprintf(buf, sizeof(buf), "Time left: %02ds  ", timeSec());
@@ -165,6 +170,7 @@ static void changeState(GameState newState) {
 
         case GameState::EXPLODED:
             ESP_LOGI(TAG, "State -> EXPLODED!");
+            rgbSetColor(255, 0, 0);
             buzzerPlay(SoundEffect::BOOM);
             lcdSetCursor(3, 0);
             lcdPrint("BOOOOOOM!!");
@@ -206,6 +212,19 @@ static void updateModule1(float dtMs) {
     } else {
         m1HoldTimeMs -= dtMs * 1.8f;
         if (m1HoldTimeMs < 0.0f) m1HoldTimeMs = 0.0f;
+    }
+
+
+    // RGB proximity feedback: Green = locked, Yellow = 1 slot away, Red = far
+    int diff = handSlot - targetSlot;
+    if (diff < 0) diff = -diff;
+
+    if (inZone) {
+        rgbSetColor(0, 220, 0); // Green
+    } else if (handSlot >= 0 && diff == 1) {
+        rgbSetColor(220, 130, 0); // Yellow
+    } else {
+        rgbSetColor(200, 0, 0); // Red
     }
 
     // Draw Row 2: "[----=----] ██.."
@@ -251,6 +270,7 @@ static void updateModule2(float dtMs) {
         m2FeedbackMs -= dtMs;
         lcdSetCursor(0, 1);
         lcdPrint("  -5s PENALTY!  ");
+        rgbSetColor(255, 0, 0); // Red
         return;
     }
 
@@ -304,6 +324,14 @@ static void updateModule2(float dtMs) {
             m2FeedbackMs = 600.0f;
             return;
         }
+    }
+
+    // RGB feedback: Green = cursor on target, Dim Blue = cursor off target
+    bool inTarget = (m2CursorPos == m2TargetCenter) || (m2CursorPos == m2TargetCenter + 1);
+    if (inTarget) {
+        rgbSetColor(0, 220, 0); // Green
+    } else {
+        rgbSetColor(0, 40, 70); // Dim Blue
     }
 
     // 4. Draw Row 2: "---*--[]---- 1/3"
@@ -381,6 +409,15 @@ static void updateModule3(float dtMs) {
         if (m3HoldTimeMs < 0.0f) m3HoldTimeMs = 0.0f;
     }
 
+    // RGB 2D alignment feedback: Green = both, Cyan = 1 axis, Blue = searching
+    if (alignedX && alignedY) {
+        rgbSetColor(0, 220, 0); // Green
+    } else if (alignedX || alignedY) {
+        rgbSetColor(0, 150, 180); // Cyan
+    } else {
+        rgbSetColor(0, 30, 200); // Blue
+    }
+
     // 3. Draw Row 1: "X[---o---] 00:32" (16 chars exact)
     lcdSetCursor(0, 0);
     drawAxisGauge('X', slotX, m3TargetX, alignedX);
@@ -434,6 +471,7 @@ static void updateModule4(float dtMs, bool btnPressed) {
         m4FeedbackMs -= dtMs;
         lcdSetCursor(0, 1);
         lcdPrint("  -5s PENALTY!  ");
+        rgbSetColor(255, 0, 0); // Red
         return;
     }
 
@@ -444,6 +482,7 @@ static void updateModule4(float dtMs, bool btnPressed) {
     if (m4Showing) {
         m4ShowTimerMs += dtMs;
         if (m4ShowTimerMs >= M4_STEP_SHOW_MS) {
+            rgbOff();
             m4ShowTimerMs = 0.0f;
             m4ShowIndex++;
             if (m4ShowIndex >= M4_TOTAL_CUTS) {
@@ -455,8 +494,11 @@ static void updateModule4(float dtMs, bool btnPressed) {
 
         lcdSetCursor(0, 1);
         if (m4ShowTimerMs > (M4_STEP_SHOW_MS - M4_STEP_GAP_MS)) {
+            rgbOff();
             lcdPrint("                "); // Brief blank flash between steps
         } else {
+            rgbSetColor(160, 0, 200); // Purple during memorization
+
             const char *tiltStr  = (m4SeqTilt[m4ShowIndex] == TiltDir::LEFT)  ? "LFT"
                                  : (m4SeqTilt[m4ShowIndex] == TiltDir::RIGHT) ? "RGT" : "CTR";
             const char *lightStr = m4SeqDark[m4ShowIndex] ? "DARK" : "LITE";
@@ -576,7 +618,7 @@ void gameUpdate() {
             }
             break;
 
-        case GameState::PLAYING:
+        case GameState::PLAYING: {
             // the global timer is paused while Module 4 shows the sequence
             if (!(currentModule == 4 && m4Showing)) {
                 updateGlobalTimer(dtUs);
@@ -604,7 +646,7 @@ void gameUpdate() {
                     break;
             }
             break;
-
+        }
         case GameState::MODULE_CLEARED:
             // after 0.9s, go to the next module and return to PLAYING state
             if (nowUs - stateEnterUs >= 900000) {

@@ -24,3 +24,8 @@ constexpr adc_channel_t LDR_ADC_CHANNEL = ADC_CHANNEL_6;
 // Buzzer & Button
 constexpr gpio_num_t PIN_BUZZER = GPIO_NUM_32;
 constexpr gpio_num_t PIN_BUTTON = GPIO_NUM_33;
+
+// RGB LED (common cathode, 220 ohm resistors)
+constexpr gpio_num_t PIN_RGB_R = GPIO_NUM_16;
+constexpr gpio_num_t PIN_RGB_G = GPIO_NUM_5;
+constexpr gpio_num_t PIN_RGB_B = GPIO_NUM_15;
