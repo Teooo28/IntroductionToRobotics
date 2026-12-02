@@ -185,7 +185,7 @@ The three wires are digital inputs with the internal pull-up. A wire that connec
 - **Buzzer:** **passive**, driven with PWM from the LEDC peripheral, the other pin to GND. GPIO 12 is a strapping pin of the ESP32 (it must be LOW at boot), but the buzzer goes to GND, so the pin stays LOW and booting is not affected.
 - **Button:** one pin to GPIO 33, the other to GND (active LOW, using the internal pull-up of the ESP32).
 - **RGB LED:** **common cathode** (the long leg goes to GND). Each color pin (R, G, B) goes to its GPIO through its own **220 Ω** resistor. If an LED with common anode is used, `RGB_COMMON_ANODE` in `rgb.cpp` must be set to `true`.
-- **Wires (Module 4):** three jumper wires, each one connects its GPIO (RED = 13, GREEN = 32, BLUE = 4) to **GND**. The pins use the internal pull-up, so a plugged wire reads LOW and a pulled wire reads HIGH.
+- **Wires (Module 4):** three jumper wires, each one connects its GPIO (RED = 13, GREEN = 32, BLUE = 4) to **GND**. The pins use the internal pull-up, so a plugged wire reads LOW and a pulled wire reads HIGH. Each wire has a **1 kΩ resistor in series** (between the GPIO and the wire), to limit the current if a wire is plugged into 5 V by mistake (about 1 mA instead of a short circuit). The resistor does not change the reading: with the internal pull-up (about 45 kΩ) a plugged wire still gives about 0.07 V, which is a clear LOW.
 
 ### Schematic and Photo
 - **Wiring diagram (Fritzing):**
