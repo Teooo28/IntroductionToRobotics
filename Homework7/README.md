@@ -196,9 +196,6 @@ The three wires are digital inputs with the internal pull-up. A wire that connec
 
   <img src="./docs/circuit.jpeg" alt="Assembled circuit" width="500">
 
-> TODO: add the two images in the `docs/` folder.
-
----
 
 ## Implementation Notes
 
