@@ -226,7 +226,7 @@ I (17067) GAME: M2 HIT! (1/3)
 W (25587) GAME: M2 MISS! -5s penalty
 I (19977) GAME: Module 2 CLEARED!
 I (29067) GAME: State -> DEFUSED! Time: 23s, Wins: 3, NewRec: 1
-I (29072) STORAGE: NVS saved -> Best: 23s, Wins: 3 (new=1)
+I (29072) STORAGE: NVS saved -> Best: 23s, Wins: 3
 ```
 
 ---
@@ -256,6 +256,5 @@ pio device monitor
 ---
 
 ## Video Demonstration
-> TODO: add the link here.
 
-[Watch the video here](#)
+[Watch the video here](https://drive.google.com/file/d/1IlxcLoAcKWwRvjIkGSFFgxifU4AYGyBY/view?usp=sharing)
