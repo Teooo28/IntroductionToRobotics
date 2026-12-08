@@ -231,6 +231,20 @@ I (29072) STORAGE: NVS saved -> Best: 23s, Wins: 3 (new=1)
 
 ---
 
+## Bonus Features
+These are the parts that go beyond the minimum requirements (they do not interfere with the mandatory ones):
+
+- **High score saved with NVS:** the fastest defuse time and the total number of wins are kept in flash, so they survive a restart or a power off. The record is shown on the start screen and `NEW RECORD!` appears on the win screen.
+- **Additional sensors:** the game uses three sensors from the lab (HC-SR04, MPU6050 and the photoresistor), and each one controls its own module. The photoresistor is used in two different ways (reflex in Module 2, light state in Module 4).
+- **Physical wire-cutting interaction:** in Module 4 the player pulls real wires out of the breadboard (3 wires read with the internal pull-up, with 1 kΩ series resistors for protection). It is combined with the light state, so the player has to memorize the sequence and do two things at once.
+- **Additional actuator (RGB LED):** a common cathode RGB LED shows the state of the game (module colors, proximity in Module 1, alignment in Module 3, red for penalty / explosion, green for win). It is driven with PWM on its own LEDC timer.
+- **Advanced graphics:** custom characters with 2-frame animations (bomb, explosion) and a progress bar made with a **dynamic CGRAM update**: one custom character is rewritten at runtime, so the 4-cell bar fills pixel by pixel (20 steps).
+- **Advanced sounds:** 6 different context-dependent sound effects (tick, hit, module clear, penalty, win, boom). The tick gets faster in the last 5 seconds (every 0.5 s) to build tension.
+- **More complex gameplay:** four different mini-games in a single run with a global timer, a time penalty system and a memory challenge. Module 2 also gets faster after every hit (130 -> 105 -> 80 ms), so the difficulty grows inside the module.
+- **Automatic light calibration (original feature):** the photoresistor threshold is not fixed. It uses the resistance ratio compared to the ambient light, which is tracked slowly, so the game works in a bright or in a dark room without changing the code.
+
+---
+
 ## Build and Flash
 The project is a PlatformIO project (`platformio.ini`) that uses the ESP-IDF framework for an ESP32 DevKit.
 
