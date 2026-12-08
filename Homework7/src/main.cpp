@@ -7,6 +7,7 @@
 #include "ldr.h"
 #include "mpu6050.h"
 #include "game.h"
+#include "storage.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -19,6 +20,7 @@ extern "C" void app_main(void) {
     mpuInit();
     rgbInit();
     wiresInit();
+    storageInit();
 
     gameInit();
 

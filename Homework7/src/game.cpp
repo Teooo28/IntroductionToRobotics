@@ -6,6 +6,7 @@
 #include "rgb.h"
 #include "ultrasonic.h"
 #include "ldr.h"
+#include "storage.h"
 #include "mpu6050.h"
 #include "esp_timer.h"
 #include "esp_log.h"
@@ -158,14 +159,24 @@ static void changeState(GameState newState) {
         }
 
         case GameState::DEFUSED: {
-            ESP_LOGI(TAG, "State -> DEFUSED! Time left: %ds", timeSec());
+            int leftSec = timeSec();
+            bool isNewRecord = storageRecordWin(leftSec);
+            int winCount = storageGetWinCount();
+            ESP_LOGI(TAG, "State -> DEFUSED! Left: %ds, Wins: %d, NewRec: %d", leftSec, winCount, isNewRecord);
+
             rgbSetColor(0, 255, 0);
             buzzerPlay(SoundEffect::WIN);
-            char buf[24];
-            snprintf(buf, sizeof(buf), "Time left: %02ds  ", timeSec());
+
             lcdSetCursor(1, 0);
             lcdWriteChar(CHAR_CHECK);
-            lcdPrint(" BOMB DEFUSED");
+            if (isNewRecord) {
+                lcdPrint(" NEW RECORD! ");
+            } else {
+                lcdPrint(" BOMB DEFUSED");
+            }
+
+            char buf[40];
+            snprintf(buf, sizeof(buf), "Left:00:%02d  #%-3d", leftSec, winCount);
             lcdSetCursor(0, 1);
             lcdPrint(buf);
             break;
@@ -643,8 +654,36 @@ void gameUpdate() {
                 lcdSetCursor(0, 0);  lcdWriteChar(animFrame ? CHAR_BOMB_2 : CHAR_BOMB_1);
                 lcdSetCursor(15, 0); lcdWriteChar(animFrame ? CHAR_BOMB_2 : CHAR_BOMB_1);
             }
-            if (btnPressed) {
-                startNewGame();
+            if (!wiresAllConnected()) {
+                lcdSetCursor(0, 1);
+                lcdPrint("Plug: ");
+                lcdWriteChar(wiresIsConnected(0) ? '.' : 'R');
+                lcdWriteChar(' ');
+                lcdWriteChar(wiresIsConnected(1) ? '.' : 'G');
+                lcdWriteChar(' ');
+                lcdWriteChar(wiresIsConnected(2) ? '.' : 'B');
+                lcdPrint("     ");
+            } else {
+                bool showStats = (((nowUs - stateEnterUs) / 2000000LL) % 2) == 1;
+                lcdSetCursor(0, 1);
+                if (showStats) {
+                    int wins = storageGetWinCount();
+                    if (wins > 0) {
+                        char raw[36];
+                        char line[40];
+                        snprintf(raw, sizeof(raw), "Best:00:%02d (%dW)", storageGetBestTimeSec(), wins);
+                        snprintf(line, sizeof(line), "%-16s", raw);
+                        lcdPrint(line);
+                    } else {
+                        lcdPrint("No Record Yet   ");
+                    }
+                } else {
+                    lcdPrint(" Press to Start ");
+                }
+
+                if (btnPressed) {
+                    startNewGame();
+                }
             }
             break;
 

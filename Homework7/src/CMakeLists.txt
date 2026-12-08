@@ -10,6 +10,7 @@ idf_component_register(
         "wires.cpp"
         "mpu6050.cpp"
         "game.cpp"
+        "storage.cpp"
     INCLUDE_DIRS "." "../include"
     PRIV_REQUIRES
         esp_adc
