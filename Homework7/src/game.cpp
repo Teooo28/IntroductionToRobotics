@@ -16,14 +16,14 @@
 static const char *TAG = "GAME";
 
 // --- CGRAM custom character slots (max 8) ---
-static constexpr uint8_t CHAR_BOMB_1 = 0;
-static constexpr uint8_t CHAR_BOMB_2 = 1;
-static constexpr uint8_t CHAR_BOOM_1 = 2;
-static constexpr uint8_t CHAR_BOOM_2 = 3;
-static constexpr uint8_t CHAR_BLOCK  = 4;
-static constexpr uint8_t CHAR_CHECK  = 5;
-static constexpr uint8_t CHAR_SKULL  = 6;
-static constexpr uint8_t CHAR_ARROW  = 7;
+static constexpr uint8_t CHAR_BOMB_1  = 0;
+static constexpr uint8_t CHAR_BOMB_2  = 1;
+static constexpr uint8_t CHAR_BOOM_1  = 2;
+static constexpr uint8_t CHAR_BOOM_2  = 3;
+static constexpr uint8_t CHAR_BLOCK   = 4;
+static constexpr uint8_t CHAR_CHECK   = 5;
+static constexpr uint8_t CHAR_PARTIAL = 6; // Dynamic pixel-level progress cell
+static constexpr uint8_t CHAR_ARROW   = 7;
 
 static const uint8_t PAT_BOMB_1[8] = {0b00101,0b00010,0b00100,0b01110,0b11111,0b11111,0b01110,0b00000};
 static const uint8_t PAT_BOMB_2[8] = {0b00010,0b00101,0b00100,0b01110,0b11111,0b11111,0b01110,0b00000};
@@ -31,7 +31,6 @@ static const uint8_t PAT_BOOM_1[8] = {0b00100,0b10101,0b01110,0b11111,0b01110,0b
 static const uint8_t PAT_BOOM_2[8] = {0b10001,0b01010,0b00100,0b10001,0b00100,0b01010,0b10001,0b00000};
 static const uint8_t PAT_BLOCK[8]  = {0b11111,0b11111,0b11111,0b11111,0b11111,0b11111,0b11111,0b11111};
 static const uint8_t PAT_CHECK[8]  = {0b00000,0b00001,0b00011,0b10110,0b11100,0b01000,0b00000,0b00000};
-static const uint8_t PAT_SKULL[8]  = {0b01110,0b10101,0b11111,0b01110,0b01010,0b00000,0b00000,0b00000};
 static const uint8_t PAT_ARROW[8]  = {0b00100,0b01110,0b11111,0b00100,0b00100,0b00000,0b00000,0b00000};
 
 // --- Game states ---
@@ -43,7 +42,7 @@ enum class GameState {
     EXPLODED        // GAME OVER
 };
 
-static constexpr int INITIAL_TIME_SEC = 60;
+static constexpr int INITIAL_TIME_SEC = 40;
 
 static GameState state = GameState::START_SCREEN;
 static int currentModule = 1; // 1..4
@@ -99,7 +98,7 @@ static int     m4ShowIndex   = 0;
 static float   m4ShowTimerMs = 0.0f;
 static float   m4FeedbackMs  = 0.0f;
 
-// Remaining whole seconds for the LCD (rounded up, so a fresh 60 s timer shows 60)
+// Remaining whole seconds for the LCD (rounded up, so a fresh 40 s timer shows 40)
 static int timeSec() { return static_cast<int>((timeLeftUs + 999999) / 1000000); }
 
 // Internal functions
@@ -110,7 +109,6 @@ static void loadCustomChars() {
     lcdCreateChar(CHAR_BOOM_2, PAT_BOOM_2);
     lcdCreateChar(CHAR_BLOCK,  PAT_BLOCK);
     lcdCreateChar(CHAR_CHECK,  PAT_CHECK);
-    lcdCreateChar(CHAR_SKULL,  PAT_SKULL);
     lcdCreateChar(CHAR_ARROW,  PAT_ARROW);
 }
 
@@ -159,10 +157,10 @@ static void changeState(GameState newState) {
         }
 
         case GameState::DEFUSED: {
-            int leftSec = timeSec();
-            bool isNewRecord = storageRecordWin(leftSec);
+            int takenSec = INITIAL_TIME_SEC - timeSec(); // time spent = total - left
+            bool isNewRecord = storageRecordWin(takenSec);
             int winCount = storageGetWinCount();
-            ESP_LOGI(TAG, "State -> DEFUSED! Left: %ds, Wins: %d, NewRec: %d", leftSec, winCount, isNewRecord);
+            ESP_LOGI(TAG, "State -> DEFUSED! Time: %ds, Wins: %d, NewRec: %d", takenSec, winCount, isNewRecord);
 
             rgbSetColor(0, 255, 0);
             buzzerPlay(SoundEffect::WIN);
@@ -176,7 +174,7 @@ static void changeState(GameState newState) {
             }
 
             char buf[40];
-            snprintf(buf, sizeof(buf), "Left:00:%02d  #%-3d", leftSec, winCount);
+            snprintf(buf, sizeof(buf), "Time:00:%02d  #%-3d", takenSec, winCount);
             lcdSetCursor(0, 1);
             lcdPrint(buf);
             break;
@@ -191,6 +189,38 @@ static void changeState(GameState newState) {
             lcdSetCursor(1, 1);
             lcdPrint("Press: Restart");
             break;
+    }
+}
+
+// Draws a 4-cell (20-pixel wide) progress bar at (col, row) via dynamic CGRAM updates
+static void drawPixelProgressBar(int col, int row, float ratio) {
+    if (ratio < 0.0f) ratio = 0.0f;
+    if (ratio > 1.0f) ratio = 1.0f;
+
+    int totalPixels = static_cast<int>(ratio * 20.0f + 0.5f);
+    int fullCells   = totalPixels / 5;
+    int remPixels   = totalPixels % 5;
+
+    static int lastRemPixels = -1;
+    if (remPixels > 0 && remPixels != lastRemPixels) {
+        // Fill remPixels columns from left to right: e.g. 3 -> 0b11100
+        uint8_t rowMask = static_cast<uint8_t>((0x1F << (5 - remPixels)) & 0x1F);
+        uint8_t pat[8]  = {rowMask, rowMask, rowMask, rowMask,
+                           rowMask, rowMask, rowMask, rowMask};
+        lcdCreateChar(CHAR_PARTIAL, pat);
+        lastRemPixels = remPixels;
+    }
+
+    // Must call lcdSetCursor AFTER lcdCreateChar to return HD44780 from CGRAM to DDRAM
+    lcdSetCursor(col, row);
+    for (int i = 0; i < 4; i++) {
+        if (i < fullCells) {
+            lcdWriteChar(CHAR_BLOCK);
+        } else if (i == fullCells && remPixels > 0) {
+            lcdWriteChar(CHAR_PARTIAL);
+        } else {
+            lcdWriteChar('.');
+        }
     }
 }
 
@@ -256,12 +286,8 @@ static void updateModule1(float dtMs) {
     lcdWriteChar(']');
     lcdWriteChar(' ');
 
-    // Draw 4-block hold progress bar
-    int filled = static_cast<int>((m1HoldTimeMs / M1_REQUIRED_MS) * 4.0f);
-    if (filled > 4) filled = 4;
-    for (int i = 0; i < 4; i++) {
-        lcdWriteChar(i < filled ? CHAR_BLOCK : '.');
-    }
+    // Draw 20-pixel fine progress bar at columns 12..15
+    drawPixelProgressBar(12, 1, m1HoldTimeMs / M1_REQUIRED_MS);
 }
 
 // === Module 2 (LDR Optical Reflex) ===
@@ -444,11 +470,8 @@ static void updateModule3(float dtMs) {
     drawAxisGauge('Y', slotY, m3TargetY, alignedY);
     lcdPrint("  ");
 
-    int filled = static_cast<int>((m3HoldTimeMs / M3_REQUIRED_MS) * 4.0f);
-    if (filled > 4) filled = 4;
-    for (int i = 0; i < 4; i++) {
-        lcdWriteChar(i < filled ? CHAR_BLOCK : '.');
-    }
+    // Draw 20-pixel fine progress bar at columns 12..15
+    drawPixelProgressBar(12, 1, m3HoldTimeMs / M3_REQUIRED_MS);
 }
 
 // === Module 4 (Final Cut: LDR + physical wires) ===
@@ -617,7 +640,7 @@ static void drawHeader() {
 // Counts the global timer down by dtUs. When it reaches zero the bomb explodes.
 // In the last 10 seconds a tick sound plays every time a full second passes.
 static void updateGlobalTimer(int64_t dtUs) {
-    int prevSec = static_cast<int>((timeLeftUs + 999999) / 1000000); // whole seconds left, rounded up
+    int64_t prevUs = timeLeftUs;
     timeLeftUs -= dtUs;
 
     if (timeLeftUs <= 0) {
@@ -626,8 +649,11 @@ static void updateGlobalTimer(int64_t dtUs) {
         return;
     }
 
-    int curSec = static_cast<int>((timeLeftUs + 999999) / 1000000);
-    if (curSec != prevSec && curSec <= 10) {
+    // Last 5 s: tick every 500 ms. Before that (10..6 s): tick every 1 s.
+    bool lastFive = (timeLeftUs <= 5000000);
+    int64_t step  = lastFive ? 500000 : 1000000;
+    bool crossed  = ((timeLeftUs + step - 1) / step) != ((prevUs + step - 1) / step);
+    if (crossed && timeLeftUs <= 10000000) {
         buzzerPlay(SoundEffect::TICK);
     }
 }

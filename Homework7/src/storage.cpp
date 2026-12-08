@@ -6,7 +6,7 @@
 
 static const char *TAG           = "STORAGE";
 static const char *NVS_NAMESPACE = "bomb_game";
-static const char *KEY_BEST_TIME = "best_time";
+static const char *KEY_BEST_TIME = "best_elapsed";
 static const char *KEY_WIN_COUNT = "win_count";
 
 static int32_t cachedBestTime = 0;
@@ -43,10 +43,11 @@ int storageGetWinCount() {
     return static_cast<int>(cachedWinCount);
 }
 
-bool storageRecordWin(int timeLeftSec) {
-    bool isNewRecord = (timeLeftSec > cachedBestTime);
+bool storageRecordWin(int timeTakenSec) {
+    // Lower is better; 0 means there is no record yet
+    bool isNewRecord = (cachedBestTime == 0) || (timeTakenSec < cachedBestTime);
     if (isNewRecord) {
-        cachedBestTime = timeLeftSec;
+        cachedBestTime = timeTakenSec;
     }
     cachedWinCount++;
 
