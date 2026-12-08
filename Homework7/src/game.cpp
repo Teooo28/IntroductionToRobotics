@@ -50,7 +50,7 @@ static int currentModule = 1; // 1..4
 static int64_t timeLeftUs = INITIAL_TIME_SEC * 1000000LL; // global countdown, in microseconds
 
 static int64_t lastAnimUs      = 0; // for the animations on the LCD
-static int64_t stateEnterUs    = 0; // when I entered the current state
+static int64_t stateEnterUs    = 0; // when the current state started
 static uint8_t animFrame       = 0; // for simple 2-frame animations (bomb, explosion, etc.)
 
 static int64_t lastUpdateUs = 0;

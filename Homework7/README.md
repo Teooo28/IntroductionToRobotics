@@ -20,6 +20,8 @@ When the game starts, the global timer shows 60 seconds and counts down. The fou
 
 If the timer reaches `00:00` at any moment, the bomb explodes. On the end screens, pressing the button restarts the game.
 
+**High score (saved in flash):** after every win the game saves the best remaining time and the total number of wins. The data is kept in NVS, so it stays after a reset or after the power is turned off. On the start screen the second row alternates every 2 seconds between `Press to Start` and the record (for example `Best:00:34 (3W)`). If no game was won yet, it shows `No Record Yet`.
+
 ### Controls
 | Input | What it does |
 |---|---|
@@ -36,7 +38,7 @@ No sensor just displays a value: every one of them changes what happens in the g
 - Start screen: bomb with a burning fuse, 2 animation frames (changes every 300 ms).
 - Game over screen: explosion, 2 animation frames (changes every 250 ms).
 - Hand marker, target marker, check mark and filled block for the progress bars.
-- Short banners: `MODULE x/4 ✓`, `-5s PENALTY!`, `BOMB DEFUSED`, `BOOOOOOM!!`.
+- Short banners: `MODULE x/4 ✓`, `-5s PENALTY!`, `BOMB DEFUSED` (or `NEW RECORD!` when the best time is beaten), `BOOOOOOM!!`.
 
 **Buzzer (passive, 6 different sounds, played from a separate task so the game never freezes):**
 
@@ -70,11 +72,12 @@ No sensor just displays a value: every one of them changes what happens in the g
 
 **Start screen**
 ```text
-+----------------+
-|* BOMB DEFUSAL *|
-| Press to Start |
-+----------------+
++----------------+   +----------------+
+|* BOMB DEFUSAL *|   |* BOMB DEFUSAL *|
+| Press to Start |   |Best:00:34 (3W) |
++----------------+   +----------------+
 ```
+The second row alternates every 2 seconds between the two versions.
 
 **Module 1 - Distance Lock** (`=` is the target, `^` is the player's hand, `✓` appears when the hand is on the target)
 ```text
@@ -113,7 +116,7 @@ In the `Plug:` screen a letter (R / G / B) shows the wire that is still unplugge
 ```text
 +----------------+   +----------------+   +----------------+
 | MODULE 2/4  ✓  |   | ✓ BOMB DEFUSED |   |*  BOOOOOOM!!  *|
-|[✓] [✓] [ ] [ ] |   |Time left: 37s  |   | Press: Restart |
+|[✓] [✓] [ ] [ ] |   |Left:00:37  #3  |   | Press: Restart |
 +----------------+   +----------------+   +----------------+
 ```
 
@@ -210,6 +213,7 @@ The three wires are digital inputs with the internal pull-up. A wire that connec
 - **Button debounce:** 50 ms, and the function returns a single "pressed" event.
 - **RGB LED:** each color is a PWM channel (LEDC timer 1, channels 1-3, 8 bit, 5 kHz), separate from the buzzer (timer 0), so the two never disturb each other. The active module sets the color in every frame, so the LED always shows the current state and nothing blocks.
 - **LCD driver:** own driver for the 4-bit mode, with 8 custom characters loaded once at start. Each module redraws the full line, so no leftovers remain on the screen.
+- **NVS storage (`storage.cpp`):** the best time and the win count are read once at boot and kept in RAM, and written to flash (`nvs_set_i32` + `nvs_commit`) only when a game is won. The game reads the cached values, so it never waits for the flash while playing.
 - **Errors do not crash the game:** if the ADC read fails, the last value is used. If the MPU6050 does not answer at start, an error is logged and the game still starts (only Module 3 does not respond).
 
 ### Logging
@@ -221,7 +225,8 @@ I (12687) GAME: M2 started -> Target center: 3
 I (17067) GAME: M2 HIT! (1/3)
 W (25587) GAME: M2 MISS! -5s penalty
 I (19977) GAME: Module 2 CLEARED!
-I (29067) GAME: State -> DEFUSED! Time left: 37s
+I (29067) GAME: State -> DEFUSED! Left: 37s, Wins: 3, NewRec: 1
+I (29072) STORAGE: NVS saved -> Best: 37s, Wins: 3 (new=1)
 ```
 
 ---
